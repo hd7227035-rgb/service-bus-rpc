@@ -34,6 +34,9 @@ if(NOT MUDUO_HTTP_LIBRARY)
     message(FATAL_ERROR "Muduo HTTP library is required for the registry dashboard")
 endif()
 
+# Vue 生产构建产物由 npm 生成，不提交 dist；运行时从此目录读取。
+set(SERVICE_BUS_FRONTEND_DIST "${CMAKE_CURRENT_SOURCE_DIR}/frontend/dist")
+
 find_path(MYSQL_INCLUDE_DIR mysql/mysql.h)
 find_library(MYSQL_CLIENT_LIBRARY mysqlclient)
 if(MYSQL_INCLUDE_DIR AND MYSQL_CLIENT_LIBRARY)
@@ -46,6 +49,7 @@ else()
     target_link_libraries(registry_example PRIVATE service_bus_rpc ${MUDUO_HTTP_LIBRARY})
     message(STATUS "MySQL client missing: registry_example will run in memory-only mode")
 endif()
+target_compile_definitions(registry_example PRIVATE SERVICE_BUS_FRONTEND_DIST="${SERVICE_BUS_FRONTEND_DIST}")
 
 
 include(CTest)

@@ -45,7 +45,8 @@ int main(int argc, char** argv) {
     muduo::net::HttpServer http(http_loop, muduo::net::InetAddress("127.0.0.1", port + 1), "registry-dashboard");
     myrpc::server::RegisterServer server({"127.0.0.1", port}, store);
     http.setHttpCallback([store, &server](const muduo::net::HttpRequest& req, muduo::net::HttpResponse* resp) {
-        myrpc::dashboard::respond(req, resp, store, [&server] { return server.liveSnapshot(); });
+        myrpc::dashboard::respond(req, resp, store, [&server] { return server.liveSnapshot(); },
+                                  SERVICE_BUS_FRONTEND_DIST);
     });
     http_loop->runInLoop([&http] { http.start(); });
     std::cout << "注册中心监听 0.0.0.0:" << port << "，管理页 http://127.0.0.1:" << port + 1 << "/" << std::endl;

@@ -58,7 +58,7 @@ curl http://127.0.0.1:8082/api/services
 ./build/mysql_smoke
 ```
 
-其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；只支持 GET `/`、GET `/api/services`（历史持久化记录）与 GET `/api/discovery`（本进程可发现的活连接去重快照），无数据库配置时历史接口返回空列表并标注 `not_configured`，实时发现仍可工作。网页每 3 秒更新一次，动态数据通过 `textContent` 插入。当前尚未提供网页 RPC 调用或主题操作。
+其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；支持 GET `/`（Vue 首页）、`/assets/`（构建后的 JS/CSS）、GET `/api/services`（历史持久化记录）与 GET `/api/discovery`（本进程可发现的活连接去重快照）。无数据库配置时历史接口返回空列表并标注 `not_configured`，实时发现仍可工作。网页每 3 秒更新一次。当前尚未提供网页 RPC 调用或主题操作。
 
 `service_providers` 保存注册历史；**服务发现仅使用本进程当前有效注册连接**，不从数据库恢复在线提供者。启动时将遗留的 online 行重置为 offline。相同方法、地址可由多条连接持有，最后一条断开才记录离线；持久化错误会记录日志，内存服务可继续运行（故数据库状态可能滞后）。目前存储为同步串行实现，尚未提供连接池、故障重试和断线重连。页面只展示服务方法、地址和数据库状态；数据库字段 `last_heartbeat` 当前仅在注册时赋值，心跳消息不更新它，因此页面不展示它；RPC 调用日志和 QPS 没有持久化，不在此页展示。
 
@@ -77,6 +77,19 @@ SERVICE_BUS_DB_NAME=service_bus_rpc SERVICE_BUS_DB_USER=service_bus_rpc ./build/
 
 浏览器刷新 `http://127.0.0.1:8082/` 可看到 `add` 的 8083 端口显示在线；终止终端 2 的服务进程后再次刷新，应显示离线。原有直连模式 `rpc_example 8083` / `rpc_client_example 8083` 仍可用。示例目前不实现服务端自动重新注册，注册中心重启后需重启服务示例。
 
+
+### Vue 监控台（当前阶段：服务注册与发现）
+
+首次使用或前端代码更新后构建资源：
+
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+```
+
+再按上面的步骤运行 `registry_example`，打开 `http://127.0.0.1:8082/`。注册中心直接提供构建后的首页与静态资源；未构建时首页会提示先运行前端构建。前端通过 `/api/discovery` 和 `/api/services` 每 3 秒同步数据。开发时可在注册中心运行的同时执行 `cd frontend && npm run dev`，访问 `http://127.0.0.1:5173/`，Vite 将 `/api` 代理至默认的 8082；若注册中心使用其他端口，需调整 `frontend/vite.config.js`。RPC 调用及发布订阅页面尚未接入。
 
 ## 项目结构
 
