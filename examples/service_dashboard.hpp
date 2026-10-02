@@ -1,5 +1,6 @@
 #pragma once
 #include "source/database/service_store.hpp"
+#include "dashboard_call_api.hpp"
 #include <muduo/net/http/HttpRequest.h>
 #include <muduo/net/http/HttpResponse.h>
 #include <jsoncpp/json/json.h>
@@ -85,12 +86,17 @@ inline void respond(const muduo::net::HttpRequest& req, muduo::net::HttpResponse
                     const std::function<std::map<std::string, std::set<Address>>()>& liveSnapshot,
                     const std::string& frontendDist) {
     resp->addHeader("Cache-Control", "no-store");
+    resp->addHeader("Referrer-Policy", "no-referrer");
     resp->addHeader("X-Content-Type-Options", "nosniff");
     if (req.method() != muduo::net::HttpRequest::kGet) {
         resp->setStatusCode(static_cast<muduo::net::HttpResponse::HttpStatusCode>(405));
         resp->setStatusMessage("Method Not Allowed");
         resp->addHeader("Allow", "GET");
         resp->setBody("Method Not Allowed\n");
+        return;
+    }
+    if (req.path() == "/api/rpc/call") {
+        callRpc(req, resp, liveSnapshot());
         return;
     }
     if (req.path() == "/api/services") {

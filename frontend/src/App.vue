@@ -1,5 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import RpcTest from './RpcTest.vue'
+const page = ref('services')
 
 const live = ref([])
 const history = ref([])
@@ -58,14 +60,16 @@ onUnmounted(() => { clearInterval(timer); controller?.abort() })
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark">S</span><div>ServiceBus<small>RPC · 控制台</small></div></div>
       <div class="nav-label">工作空间</div>
-      <div class="nav-item active"><span>◈</span> 服务注册与发现</div>
-      <div class="nav-item disabled" title="后续阶段接入真实接口"><span>⌘</span> RPC 调用与监控 <i>待接入</i></div>
+      <button class="nav-item" :class="{ active: page === 'services' }" @click="page = 'services'"><span>◈</span> 服务注册与发现</button>
+      <button class="nav-item" :class="{ active: page === 'rpc' }" @click="page = 'rpc'"><span>⌘</span> RPC 调用测试</button>
       <div class="nav-item disabled" title="后续阶段接入真实接口"><span>◎</span> 主题发布订阅 <i>待接入</i></div>
       <div class="sidebar-bottom"><span class="status-dot"></span> 本地开发环境</div>
     </aside>
     <main class="content">
-      <header class="topbar"><div class="breadcrumb">控制台 <span>/</span> 服务注册与发现</div><span class="env-badge">LOCAL</span></header>
+      <header class="topbar"><div class="breadcrumb">控制台 <span>/</span> {{ page === 'rpc' ? 'RPC 调用测试' : '服务注册与发现' }}</div><span class="env-badge">LOCAL</span></header>
       <div class="page">
+        <RpcTest v-if="page === 'rpc'" :providers="live" />
+        <template v-else>
         <div class="heading"><div><div class="eyebrow">SERVICE DISCOVERY</div><h1>服务注册与发现</h1><p>观察当前可发现的服务节点及历史注册记录。数据均来自运行中的注册中心。</p></div><button @click="refresh" :disabled="loading">{{ loading ? '正在同步…' : '↻ 刷新数据' }}</button></div>
         <div v-if="error" class="alert" role="alert">连接异常：{{ error }}。请先启动注册中心，再刷新。</div>
         <div v-else class="sync"><span class="status-dot"></span>{{ updated ? `最近同步 ${updated} · 每 3 秒自动更新` : '正在读取…' }}</div>
@@ -86,7 +90,8 @@ onUnmounted(() => { clearInterval(timer); controller?.abort() })
             <tr v-if="!shownHistory.length"><td colspan="4" class="empty">{{ source === 'not_configured' ? '未配置持久化存储' : '暂无匹配的历史记录' }}</td></tr>
           </tbody></table></div>
         </section>
-        <footer>当前页面只展示真实服务数据。RPC 测试、主题管理与调用分析将在后续阶段接入。</footer>
+        <footer>RPC 调用测试已接入真实服务；主题管理与调用分析将在后续阶段接入。</footer>
+        </template>
       </div>
     </main>
   </div>
