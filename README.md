@@ -62,6 +62,22 @@ curl http://127.0.0.1:8082/api/services
 
 `service_providers` 保存注册历史；**服务发现仅使用本进程当前有效注册连接**，不从数据库恢复在线提供者。启动时将遗留的 online 行重置为 offline。相同方法、地址可由多条连接持有，最后一条断开才记录离线；持久化错误会记录日志，内存服务可继续运行（故数据库状态可能滞后）。目前存储为同步串行实现，尚未提供连接池、故障重试和断线重连。页面只展示服务方法、地址和数据库状态；数据库字段 `last_heartbeat` 当前仅在注册时赋值，心跳消息不更新它，因此页面不展示它；RPC 调用日志和 QPS 没有持久化，不在此页展示。
 
+### 真实 add 服务注册与发现演示
+
+按顺序在三个终端执行（8082 已用于管理页，故服务使用 8083）：
+
+```bash
+# 终端 1：注册中心（本机 MySQL）
+SERVICE_BUS_DB_NAME=service_bus_rpc SERVICE_BUS_DB_USER=service_bus_rpc ./build/registry_example 8081
+# 终端 2：启动 add 服务并注册到 8081
+./build/rpc_example --registry 8083 8081
+# 终端 3：通过注册中心发现服务并调用 add(2,3)
+./build/rpc_client_example --registry 8081
+```
+
+浏览器刷新 `http://127.0.0.1:8082/` 可看到 `add` 的 8083 端口显示在线；终止终端 2 的服务进程后再次刷新，应显示离线。原有直连模式 `rpc_example 8083` / `rpc_client_example 8083` 仍可用。示例目前不实现服务端自动重新注册，注册中心重启后需重启服务示例。
+
+
 ## 项目结构
 
 ```
