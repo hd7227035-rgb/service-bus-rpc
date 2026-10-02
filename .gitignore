@@ -2,6 +2,8 @@
 bin-debug/
 bin-release/
 [Oo]bj/
+build/
+
 [Bb]in/
 
 # Other files and folders
