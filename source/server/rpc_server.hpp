@@ -48,6 +48,10 @@ namespace myrpc {
                 server_logger->INFO("等待服务提供者注册和客户端发现请求...");
                 _server->start();
             }
+            std::map<std::string, std::set<Address>> liveSnapshot() const {
+                return _pd_manager->liveSnapshot();
+            }
+
 
         private:
             void onConnShutdown(const BaseConnection::ptr &conn){
@@ -80,7 +84,7 @@ namespace myrpc {
             {
                 server_logger->INFO("初始化RPC服务端: %s:%d", access_addr.first.c_str(), access_addr.second);
                 if (_enableRegistry){
-                    server_logger->INFO("启用服务注册功能: %s:%d", 
+                    server_logger->INFO("启用服务注册功能: %s:%d",
                         registry_server_addr.first.c_str(), registry_server_addr.second);
                     _registry_client = std::make_shared<client::RegistryClient>(
                         registry_server_addr.first, registry_server_addr.second);
@@ -98,7 +102,7 @@ namespace myrpc {
             void start(){
                 server_logger->INFO("RPC服务端启动: %s:%d", _access_addr.first.c_str(), _access_addr.second);
                 if (_enableRegistry){
-                    server_logger->INFO("连接到注册中心: %s:%d", 
+                    server_logger->INFO("连接到注册中心: %s:%d",
                         _registry_server_addr.first.c_str(), _registry_server_addr.second);
                 }
                 server_logger->INFO("等待客户端RPC调用请求...");

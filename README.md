@@ -58,7 +58,7 @@ curl http://127.0.0.1:8082/api/services
 ./build/mysql_smoke
 ```
 
-其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；只支持 GET `/` 与 GET `/api/services`，无数据库配置时接口返回空列表并标注 `not_configured`。网页使用同源原生 HTML/JS，不需 Node/Vue；动态数据以 `textContent` 插入，避免服务名作为 HTML 执行。
+其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；只支持 GET `/`、GET `/api/services`（历史持久化记录）与 GET `/api/discovery`（本进程可发现的活连接去重快照），无数据库配置时历史接口返回空列表并标注 `not_configured`，实时发现仍可工作。网页每 3 秒更新一次，动态数据通过 `textContent` 插入。当前尚未提供网页 RPC 调用或主题操作。
 
 `service_providers` 保存注册历史；**服务发现仅使用本进程当前有效注册连接**，不从数据库恢复在线提供者。启动时将遗留的 online 行重置为 offline。相同方法、地址可由多条连接持有，最后一条断开才记录离线；持久化错误会记录日志，内存服务可继续运行（故数据库状态可能滞后）。目前存储为同步串行实现，尚未提供连接池、故障重试和断线重连。页面只展示服务方法、地址和数据库状态；数据库字段 `last_heartbeat` 当前仅在注册时赋值，心跳消息不更新它，因此页面不展示它；RPC 调用日志和 QPS 没有持久化，不在此页展示。
 

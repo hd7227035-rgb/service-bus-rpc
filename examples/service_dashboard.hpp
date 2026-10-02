@@ -3,11 +3,15 @@
 #include <muduo/net/http/HttpRequest.h>
 #include <muduo/net/http/HttpResponse.h>
 #include <jsoncpp/json/json.h>
+#include <functional>
+#include <map>
 #include <memory>
+#include <set>
 
 namespace myrpc::dashboard {
 inline void respond(const muduo::net::HttpRequest& req, muduo::net::HttpResponse* resp,
-                    const std::shared_ptr<database::ServiceStore>& store) {
+                    const std::shared_ptr<database::ServiceStore>& store,
+                    const std::function<std::map<std::string, std::set<Address>>()>& liveSnapshot) {
     resp->addHeader("Cache-Control", "no-store");
     resp->addHeader("X-Content-Type-Options", "nosniff");
     if (req.method() != muduo::net::HttpRequest::kGet) {
@@ -45,6 +49,27 @@ inline void respond(const muduo::net::HttpRequest& req, muduo::net::HttpResponse
         }
         return;
     }
+    if (req.path() == "/api/discovery") {
+        Json::Value root(Json::objectValue), rows(Json::arrayValue);
+        for (const auto& [method, hosts] : liveSnapshot()) {
+            for (const auto& [ip, port] : hosts) {
+                Json::Value row(Json::objectValue);
+                row["method"] = method;
+                row["host"] = ip;
+                row["port"] = port;
+                rows.append(row);
+            }
+        }
+        root["providers"] = rows;
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        resp->setStatusCode(muduo::net::HttpResponse::k200Ok);
+        resp->setStatusMessage("OK");
+        resp->setContentType("application/json; charset=utf-8");
+        resp->setBody(Json::writeString(writer, root));
+        return;
+    }
+
     if (req.path() != "/") {
         resp->setStatusCode(muduo::net::HttpResponse::k404NotFound);
         resp->setStatusMessage("Not Found");
@@ -63,11 +88,28 @@ th,td{text-align:left;border-bottom:1px solid #e2e6ec;padding:.8rem}th{backgroun
 .online{color:#097748}.offline{color:#8a4141}#message{margin:1rem 0;color:#555}
 </style></head><body><h1>服务注册状态</h1>
 <p>展示已持久化的服务记录；在线状态由注册连接写入数据库。此处不展示 RPC 调用量或调用日志。</p>
+<h2>当前可发现的服务（活连接）</h2><p id="liveStatus" role="status"></p>
+<table><thead><tr><th>方法</th><th>主机</th><th>端口</th></tr></thead><tbody id="liveRows"></tbody></table>
+<h2>数据库中的历史注册记录</h2>
+<p>下面是持久化记录；数据库状态可能因写入失败而滞后，服务发现以活连接为准。</p>
 <button id="refresh">刷新</button><span id="message" role="status"></span>
 <table><thead><tr><th>服务方法</th><th>主机</th><th>端口</th><th>状态</th></tr></thead><tbody id="rows"></tbody></table>
 <script>
 async function refresh(){
  const message=document.getElementById('message'), tbody=document.getElementById('rows');
+ const liveStatus=document.getElementById('liveStatus'), liveRows=document.getElementById('liveRows');
+ try{
+  const response=await fetch('/api/discovery',{cache:'no-store'});
+  if(!response.ok) throw new Error('HTTP '+response.status);
+  const providers=(await response.json()).providers;liveRows.replaceChildren();
+  for(const item of providers){
+   const tr=document.createElement('tr');
+   for(const value of [item.method,item.host,item.port]){
+    const td=document.createElement('td');td.textContent=value;tr.appendChild(td);
+   }liveRows.appendChild(tr);
+  }
+  liveStatus.textContent='当前可发现 '+providers.length+' 个方法/节点组合';
+ }catch(e){liveStatus.textContent='实时服务读取失败：'+e.message;}
  try{
   const response=await fetch('/api/services',{cache:'no-store'});
   if(!response.ok) throw new Error('HTTP '+response.status);
@@ -85,6 +127,7 @@ async function refresh(){
  }catch(e){message.textContent='读取失败：'+e.message;}
 }
 document.getElementById('refresh').addEventListener('click',refresh);refresh();
+setInterval(refresh,3000);
 </script></body></html>)HTML");
 }
 } // namespace myrpc::dashboard

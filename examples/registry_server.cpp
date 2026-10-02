@@ -43,11 +43,11 @@ int main(int argc, char** argv) {
     muduo::net::EventLoopThread http_thread;
     auto* http_loop = http_thread.startLoop();
     muduo::net::HttpServer http(http_loop, muduo::net::InetAddress("127.0.0.1", port + 1), "registry-dashboard");
-    http.setHttpCallback([store](const muduo::net::HttpRequest& req, muduo::net::HttpResponse* resp) {
-        myrpc::dashboard::respond(req, resp, store);
+    myrpc::server::RegisterServer server({"127.0.0.1", port}, store);
+    http.setHttpCallback([store, &server](const muduo::net::HttpRequest& req, muduo::net::HttpResponse* resp) {
+        myrpc::dashboard::respond(req, resp, store, [&server] { return server.liveSnapshot(); });
     });
     http_loop->runInLoop([&http] { http.start(); });
-    myrpc::server::RegisterServer server({"127.0.0.1", port}, store);
     std::cout << "注册中心监听 0.0.0.0:" << port << "，管理页 http://127.0.0.1:" << port + 1 << "/" << std::endl;
     server.start();
 }

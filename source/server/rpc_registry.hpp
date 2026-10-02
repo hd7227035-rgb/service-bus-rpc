@@ -2,6 +2,8 @@
 #include "rpc_router.hpp"
 #include "../database/service_store.hpp"
 #include <algorithm>
+#include <map>
+#include <set>
 #include <chrono>
 #include <set>
 
@@ -107,6 +109,16 @@ namespace myrpc {
                 }
                 return {unique.begin(), unique.end()};
             }
+            // 活连接快照：只取内存中可用于服务发现的提供者，不查询历史数据库。
+            std::map<std::string, std::set<Address>> liveSnapshot() {
+                std::lock_guard<std::mutex> lock(_mutex);
+                std::map<std::string, std::set<Address>> result;
+                for (const auto &entry : _method_providers) {
+                    for (const auto &provider : entry.second) result[entry.first].insert(provider->_host);
+                }
+                return result;
+            }
+
 
         private:
             std::mutex _mutex;
@@ -211,6 +223,11 @@ namespace myrpc {
             :_providers(std::make_shared<ProviderManager>()),
             _discoverers(std::make_shared<DiscovererManager>()), _store(std::move(store))
             {}
+            std::map<std::string, std::set<Address>> liveSnapshot() {
+                std::lock_guard<std::recursive_mutex> lock(_operation_mutex);
+                return _providers->liveSnapshot();
+            }
+
 
             // 服务操作请求 注册与发现的回调处理——注册到Dispatcher事件分发器中
             void onServiceRequest(const BaseConnection::ptr &conn, ServiceRequest::ptr &svr_req){

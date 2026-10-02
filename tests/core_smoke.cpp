@@ -34,6 +34,8 @@ int main() {
     assert(decoded.check() && decoded.getMethod() == "add");
     registry.onServiceRequest(conn, register_request);
     assert(store->snapshot().size() == 1 && store->snapshot()[0].online);
+    assert(registry.liveSnapshot().at("add").count({"127.0.0.1", 8082}) == 1);
+
     auto second = std::make_shared<FakeConnection>();
     registry.onServiceRequest(second, register_request); // 同一 endpoint 多连接
     assert(store->snapshot().size() == 1 && store->snapshot()[0].online);
@@ -53,6 +55,8 @@ int main() {
     registry.onConnshutdown(conn);
     assert(store->snapshot()[0].online && finder->sent.size() == 1);
     registry.onConnshutdown(second);
+    assert(registry.liveSnapshot().empty());
+
     assert(!store->snapshot()[0].online);
     assert(finder->sent.size() == 2);
     assert(std::dynamic_pointer_cast<ServiceRequest>(finder->sent.back())->getServiceOpType() == ServiceOpType::SERVICE_OFFLINE);
