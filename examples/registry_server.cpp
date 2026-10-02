@@ -1,12 +1,13 @@
+#include <boost/asio.hpp>
+#include <boost/beast.hpp>
+#include "beast_dashboard.hpp"
 #include "source/server/rpc_server.hpp"
-#include "service_dashboard.hpp"
-#include <muduo/net/EventLoopThread.h>
-#include <muduo/net/http/HttpServer.h>
 #ifdef SERVICE_BUS_HAS_MYSQL
 #include "source/database/mysql_service_store.hpp"
 #endif
 #include <cstdlib>
 #include <iostream>
+#include <thread>
 
 int main(int argc, char** argv) {
     myrpc::initLoggers();
@@ -21,34 +22,25 @@ int main(int argc, char** argv) {
         const char* host = std::getenv("SERVICE_BUS_DB_HOST");
         const char* user = std::getenv("SERVICE_BUS_DB_USER");
         const char* pass = std::getenv("SERVICE_BUS_DB_PASSWORD");
-        if (!user) {
-            std::cerr << "请设置 SERVICE_BUS_DB_USER\n";
-            return 1;
-        }
+        if (!user) { std::cerr << "请设置 SERVICE_BUS_DB_USER\n"; return 1; }
         try {
             store = std::make_shared<myrpc::database::MySQLServiceStore>(
                 host ? host : (pass ? "127.0.0.1" : "localhost"), 3306, user, pass ? pass : "", db);
-        } catch (const std::exception& e) {
-            std::cerr << e.what() << '\n';
-            return 1;
-        }
+        } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     }
 #else
     if (std::getenv("SERVICE_BUS_DB_NAME")) {
-        std::cerr << "当前构建未启用 MySQL 支持\n";
-        return 1;
+        std::cerr << "当前构建未启用 MySQL 支持\n"; return 1;
     }
 #endif
-    // HTTP 仪表盘只监听回环地址；回调在独立事件循环运行，不阻塞注册中心。
-    muduo::net::EventLoopThread http_thread;
-    auto* http_loop = http_thread.startLoop();
-    muduo::net::HttpServer http(http_loop, muduo::net::InetAddress("127.0.0.1", port + 1), "registry-dashboard");
+    if (!store) store = std::make_shared<myrpc::database::MemoryServiceStore>();
     myrpc::server::RegisterServer server({"127.0.0.1", port}, store);
-    http.setHttpCallback([store, &server](const muduo::net::HttpRequest& req, muduo::net::HttpResponse* resp) {
-        myrpc::dashboard::respond(req, resp, store, [&server] { return server.liveSnapshot(); },
-                                  SERVICE_BUS_FRONTEND_DIST);
+    std::thread http([&] {
+        try { myrpc::dashboard::serve(port + 1, store, [&server] { return server.liveSnapshot(); },
+                                       SERVICE_BUS_FRONTEND_DIST); }
+        catch (const std::exception& e) { std::cerr << "HTTP 启动失败: " << e.what() << '\n'; std::exit(1); }
     });
-    http_loop->runInLoop([&http] { http.start(); });
+    http.detach();
     std::cout << "注册中心监听 0.0.0.0:" << port << "，管理页 http://127.0.0.1:" << port + 1 << "/" << std::endl;
     server.start();
 }

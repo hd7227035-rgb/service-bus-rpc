@@ -1,6 +1,9 @@
 #pragma once
 #include "service_store.hpp"
+#include "method_schema.hpp"
 #include <mysql/mysql.h>
+#include <algorithm>
+#include <sstream>
 #include <stdexcept>
 
 namespace myrpc::database {
@@ -19,6 +22,26 @@ public:
             throw std::runtime_error("MySQL connect: " + error);
         }
         try {
+            exec("SELECT method_name FROM rpc_methods LIMIT 0");
+            MYSQL_RES* check = mysql_store_result(db_);
+            if (!check) throw std::runtime_error(mysql_error(db_));
+            mysql_free_result(check);
+            exec("SELECT id FROM provider_events LIMIT 0");
+            check = mysql_store_result(db_);
+            if (!check) throw std::runtime_error(mysql_error(db_));
+            mysql_free_result(check);
+            exec("SELECT parameter_schema FROM rpc_methods LIMIT 0");
+            check = mysql_store_result(db_);
+            if (!check) throw std::runtime_error(mysql_error(db_));
+            mysql_free_result(check);
+            exec("SELECT id FROM rpc_call_records LIMIT 0");
+            check = mysql_store_result(db_);
+            if (!check) throw std::runtime_error(mysql_error(db_));
+            mysql_free_result(check);
+            exec("SELECT method_name FROM rpc_parameters LIMIT 0");
+            check = mysql_store_result(db_);
+            if (!check) throw std::runtime_error(mysql_error(db_));
+            mysql_free_result(check);
             exec("UPDATE service_providers SET status='offline' WHERE status='online'");
         } catch (...) {
             mysql_close(db_);
@@ -35,11 +58,15 @@ public:
         executeUpdate("INSERT INTO service_providers (service_name, host_ip, host_port, status, last_heartbeat) "
                       "VALUES (?, ?, ?, 'online', CURRENT_TIMESTAMP) ON DUPLICATE KEY UPDATE "
                       "status='online', last_heartbeat=CURRENT_TIMESTAMP", method, host);
+        exec(("INSERT INTO provider_events(method_name,host_ip,host_port,event_type) VALUES(" +
+              quote(method) + "," + quote(host.first) + "," + std::to_string(host.second) + ",'online')").c_str());
     }
     void markOffline(const std::string& method, const Address& host) override {
         std::lock_guard<std::mutex> lock(mutex_);
         executeUpdate("UPDATE service_providers SET status='offline' "
                       "WHERE service_name=? AND host_ip=? AND host_port=?", method, host);
+        exec(("INSERT INTO provider_events(method_name,host_ip,host_port,event_type) VALUES(" +
+              quote(method) + "," + quote(host.first) + "," + std::to_string(host.second) + ",'offline')").c_str());
     }
     std::vector<ServiceRecord> snapshot() const override {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -54,7 +81,100 @@ public:
         mysql_free_result(result);
         return records;
     }
+    bool registerSchema(const std::string& method, const Json::Value& fields) override {
+        if (method.empty() || method.size() > 128 || (!fields.isNull() && !validSchema(fields))) return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        // 不覆盖已经登记的不同描述；老版本注册无描述时仍可被新版本补充。
+        const auto name = quote(method);
+        exec("START TRANSACTION");
+        try {
+            exec(("INSERT INTO rpc_methods(method_name) VALUES(" + name + ") ON DUPLICATE KEY UPDATE method_name=method_name").c_str());
+            exec(("SELECT parameter_schema FROM rpc_methods WHERE method_name=" + name + " FOR UPDATE").c_str());
+            MYSQL_RES* res = mysql_store_result(db_);
+            if (!res) throw std::runtime_error(mysql_error(db_));
+            MYSQL_ROW row = mysql_fetch_row(res);
+            std::string existing = row && row[0] ? row[0] : "";
+            mysql_free_result(res);
+            if (fields.isNull()) {
+                if (!existing.empty()) { exec("ROLLBACK"); return false; }
+                exec("COMMIT"); return true;
+            }
+            Json::CharReaderBuilder reader;
+            Json::Value prior;
+            std::string errors;
+            std::istringstream stream(existing);
+            if (!existing.empty() && (!Json::parseFromStream(reader, stream, &prior, &errors) || prior != fields)) {
+                exec("ROLLBACK"); return false;
+            }
+            if (!existing.empty()) { exec("COMMIT"); return true; }
+            Json::StreamWriterBuilder writer;
+            writer["indentation"] = "";
+            exec(("UPDATE rpc_methods SET parameter_schema=" + quote(Json::writeString(writer, fields)) +
+                  " WHERE method_name=" + name + " AND parameter_schema IS NULL").c_str());
+            for (Json::ArrayIndex i = 0; i < fields.size(); ++i) {
+                const auto& field = fields[i];
+                exec(("INSERT INTO rpc_parameters(method_name,param_name,position_no,value_type) VALUES(" +
+                      name + "," + quote(field["name"].asString()) + "," + std::to_string(i) + "," +
+                      quote(field["type"].asString()) + ")").c_str());
+            }
+            exec("COMMIT");
+        } catch (...) { exec("ROLLBACK"); throw; }
+        return true;
+    }
+    Json::Value schema(const std::string& method) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exec(("SELECT parameter_schema FROM rpc_methods WHERE method_name=" + quote(method)).c_str());
+        MYSQL_RES* res = mysql_store_result(db_);
+        if (!res) throw std::runtime_error(mysql_error(db_));
+        MYSQL_ROW row = mysql_fetch_row(res);
+        std::string value = row && row[0] ? row[0] : "";
+        mysql_free_result(res);
+        if (value.empty()) return Json::Value();
+        Json::Value result;
+        Json::CharReaderBuilder reader;
+        std::string errors;
+        std::istringstream stream(value);
+        if (!Json::parseFromStream(reader, stream, &result, &errors)) throw std::runtime_error(errors);
+        return result;
+    }
+    void recordCall(const std::string& method, const std::string& type, const Address& host,
+                    bool success, double duration, const std::string& error) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exec(("INSERT INTO rpc_call_records(method_name,call_type,host_ip,host_port,success,duration_ms,error_summary) VALUES(" +
+              quote(method) + "," + quote(type) + "," + (host.first.empty() ? "NULL" : quote(host.first)) +
+              "," + (host.first.empty() ? "NULL" : std::to_string(host.second)) + "," +
+              (success ? "1" : "0") + "," + std::to_string(duration) + "," + quote(error.substr(0, 255)) + ")").c_str());
+    }
+    Json::Value callHistory(unsigned int limit) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exec(("SELECT id,method_name,call_type,host_ip,host_port,success,duration_ms,error_summary,created_at "
+              "FROM rpc_call_records ORDER BY id DESC LIMIT " + std::to_string(std::min(limit, 100u))).c_str());
+        MYSQL_RES* res = mysql_store_result(db_);
+        if (!res) throw std::runtime_error(mysql_error(db_));
+        Json::Value rows(Json::arrayValue);
+        MYSQL_ROW row;
+        while ((row = mysql_fetch_row(res))) {
+            Json::Value item(Json::objectValue);
+            item["id"] = Json::UInt64(std::stoull(row[0]));
+            item["method"] = row[1]; item["callType"] = row[2];
+            item["host"] = row[3] ? row[3] : "";
+            item["port"] = row[4] ? std::stoi(row[4]) : 0;
+            item["ok"] = std::string(row[5]) == "1";
+            item["duration_ms"] = std::stod(row[6]);
+            item["error"] = row[7]; item["created_at"] = row[8];
+            rows.append(item);
+        }
+        mysql_free_result(res);
+        return rows;
+    }
+
 private:
+    std::string quote(const std::string& value) const {
+        std::string escaped(value.size() * 2 + 1, '\0');
+        const auto size = mysql_real_escape_string(db_, escaped.data(), value.data(), value.size());
+        escaped.resize(size);
+        return "'" + escaped + "'";
+    }
     void exec(const char* sql) const {
         if (mysql_query(db_, sql)) throw std::runtime_error(mysql_error(db_));
     }

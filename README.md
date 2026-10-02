@@ -31,7 +31,7 @@ ServiceBus RPC是一个高性能的**分布式服务总线框架**，集成了RP
 
 ### 当前仓库构建与测试基线
 
-本仓库的代码为 C++17 头文件框架；需要 g++/Clang、CMake ≥ 3.16、Muduo（含 net/base/http 库和头文件）、JsonCpp 和 pthread。`mylogs/` 已随仓库提供。若 Muduo 安装在非系统路径，可通过 `-DCMAKE_PREFIX_PATH=/安装前缀` 或分别指定 `MUDUO_INCLUDE_DIR`、`MUDUO_NET_LIBRARY`、`MUDUO_BASE_LIBRARY`。MySQL C 客户端库为可选依赖。
+本仓库的代码为 C++17 头文件框架；需要 g++/Clang、CMake ≥ 3.16、Muduo（net/base 库和头文件）、Boost.Beast / Boost.System、JsonCpp 和 pthread。`mylogs/` 已随仓库提供。若 Muduo 安装在非系统路径，可通过 `-DCMAKE_PREFIX_PATH=/安装前缀` 或分别指定 `MUDUO_INCLUDE_DIR`、`MUDUO_NET_LIBRARY`、`MUDUO_BASE_LIBRARY`。MySQL C 客户端库为可选依赖。
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -47,7 +47,7 @@ ctest --test-dir build --output-on-failure
 
 ### 服务持久化（可选 MySQL）
 
-注册中心通过 `./build/registry_example 8081` 启动；未设置数据库环境变量时沿用内存注册模式。MySQL C 客户端库存在时自动启用持久化后端。管理员准备独立数据库、执行 `source/database/schema.sql`，再为专用账号授予该库的 SELECT、INSERT、UPDATE 权限；启动注册中心不需要 DDL 权限。当前本机实例已配置 `service_bus_rpc` 库与同名 auth_socket 用户（仅允许系统用户 `zmh` 本机访问）：
+注册中心通过 `./build/registry_example 8081` 启动；未设置数据库环境变量时沿用内存注册模式。MySQL C 客户端库存在时自动启用持久化后端。新数据库依次执行 `source/database/schema.sql` 和 `source/database/migration_rpc_console.sql`；已有数据库先备份，再仅执行后者一次。迁移保留历史提供者并回填方法。专用运行账号只需 SELECT、INSERT、UPDATE；DDL 由管理员执行。迁移完成前数据库模式注册中心会拒绝启动。当前本机配置 `service_bus_rpc` 库与同名 auth_socket 用户（仅允许系统用户 `zmh` 本机访问）：
 
 ```bash
 SERVICE_BUS_DB_NAME=service_bus_rpc SERVICE_BUS_DB_USER=service_bus_rpc ./build/registry_example 8081
@@ -58,9 +58,9 @@ curl http://127.0.0.1:8082/api/services
 ./build/mysql_smoke
 ```
 
-其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；支持 GET `/`（Vue 首页）、`/assets/`（构建后的 JS/CSS）、GET `/api/services`（历史记录）、GET `/api/discovery`（活连接去重快照）及受限的 GET `/api/rpc/call`（实际执行 RPC，见下方注意事项）。无数据库配置时历史接口返回空列表并标注 `not_configured`，实时发现仍可工作。网页每 3 秒更新一次。主题操作尚未接入。
+其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；支持 GET `/`、`/assets/`、`/api/services`、`/api/discovery`、`/api/methods`、`/api/rpc/history` 以及 POST `/api/rpc/call`。无数据库配置时历史接口返回空列表并标注 `not_configured`，方法描述保存在内存中，实时发现仍可工作。主题操作尚未接入。
 
-`service_providers` 保存注册历史；**服务发现仅使用本进程当前有效注册连接**，不从数据库恢复在线提供者。启动时将遗留的 online 行重置为 offline。相同方法、地址可由多条连接持有，最后一条断开才记录离线；持久化错误会记录日志，内存服务可继续运行（故数据库状态可能滞后）。目前存储为同步串行实现，尚未提供连接池、故障重试和断线重连。页面只展示服务方法、地址和数据库状态；数据库字段 `last_heartbeat` 当前仅在注册时赋值，心跳消息不更新它，因此页面不展示它；RPC 调用日志和 QPS 没有持久化，不在此页展示。
+`service_providers` 保存注册历史；**服务发现仅使用本进程当前有效注册连接**，不从数据库恢复在线提供者。启动时将遗留的 online 行重置为 offline。新增 `rpc_methods`、`rpc_parameters`、`rpc_call_records` 和 `provider_events`，合计五张有外键关系的表。相同方法、地址可由多条连接持有，最后一条断开才记录离线。存储为同步串行实现，没有连接池；`last_heartbeat` 仅在注册时赋值，心跳不更新该数据库字段。网页调用历史不含终端客户端的调用，也不保存完整入参或结果。
 
 ### 真实 add 服务注册与发现演示
 
@@ -91,7 +91,7 @@ cd ..
 
 再按上面的步骤运行 `registry_example`，打开 `http://127.0.0.1:8082/`。注册中心直接提供构建后的首页与静态资源；未构建时首页会提示先运行前端构建。前端通过 `/api/discovery` 和 `/api/services` 每 3 秒同步数据。切换到“RPC 调用测试”，启动 `rpc_example --registry 8083 8081`，选择 `add`、填写 `{"a":2,"b":3}`，页面应返回结果 `5`；改错参数类型应显示 RPC 参数错误，停止服务后无法调用。
 
-当前调用入口为 GET `/api/rpc/call?method=add&params=...`，因为现用 Muduo HTTP 不读取请求体。必须带 `X-Service-Bus-Console: 1` 请求头，参数须为 JSON 对象；只从实时发现快照选择 `127.0.0.1` 节点，RPC 网络操作有 2 秒总截止时间。**此请求会实际执行服务方法，GET 参数会出现在 URL/访问日志中，仅供本机演示，无鉴权，切勿传入敏感信息或暴露公网；自定义请求头并不等于鉴权。**同步调用占用 HTTP 事件线程至多约 2 秒，不适合高并发；后续可换支持 POST 的 HTTP 服务器与异步调用。开发时可执行 `cd frontend && npm run dev`，访问 `http://127.0.0.1:5173/`，Vite 将 `/api` 代理至默认的 8082；注册中心使用其他端口时需调整 `frontend/vite.config.js`。发布订阅与调用监控页尚未接入。
+调用入口是 POST `/api/rpc/call`，JSON 请求如 `{"method":"add","params":{"a":2,"b":3},"callType":"sync"}`，`callType` 可选 `sync`、`future`、`callback`；必须带 `X-Service-Bus-Console: 1` 请求头。仅从实时发现快照选择 `127.0.0.1` 节点；每次 RPC 网络操作有 2 秒截止时间。Future 和回调模式是**监控台的线程适配路径**，并非框架 `RpcCaller` 的原生异步调用接口；三种模式返回相同的 HTTP JSON 格式。服务端限制请求体为 4096 字节，管理接口仅限本机且**无鉴权，不要传入敏感信息**。开发可运行 `cd frontend && npm run dev`，Vite 将 `/api` 代理至默认 8082。可在另一个终端用 `bash scripts/demo_nodes.sh 8081` 一次启动 3 个节点：两份 add、以及 join_text 和 sum_array；按 Ctrl+C 停止。发布订阅页面尚未接入。
 
 ## 项目结构
 

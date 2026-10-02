@@ -9,6 +9,9 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <future>
+#include <functional>
+#include <thread>
 
 namespace myrpc::dashboard {
 struct RpcResult {
@@ -95,5 +98,18 @@ inline RpcResult invokeLocal(const Address& host, const std::string& method, con
     if (reply.getRCode() != RCode::RCODE_OK)
         return {422, errReason(reply.getRCode()), {}};
     return {200, "", reply.getResult()};
+}
+// 监控台的异步适配层：RPC 网络操作有独立 2 秒截止时间；不冒充框架 RpcCaller API。
+inline std::future<RpcResult> invokeFuture(Address host, std::string method, Json::Value params) {
+    return std::async(std::launch::async, [host, method = std::move(method), params = std::move(params)] {
+        return invokeLocal(host, method, params);
+    });
+}
+inline void invokeCallback(Address host, std::string method, Json::Value params,
+                           std::function<void(RpcResult)> done) {
+    std::thread([host, method = std::move(method), params = std::move(params), done = std::move(done)] {
+        try { done(invokeLocal(host, method, params)); }
+        catch (...) { try { done({502, "RPC 调用失败", {}}); } catch (...) {} }
+    }).detach();
 }
 } // namespace myrpc::dashboard

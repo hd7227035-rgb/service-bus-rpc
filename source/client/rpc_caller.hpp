@@ -3,6 +3,7 @@
 #include "../common/net.hpp"
 #include "requestor.hpp"
 #include <future>
+#include <stdexcept>
 
 namespace myrpc{
     namespace client{
@@ -98,10 +99,12 @@ namespace myrpc{
                 auto rsp_msg = std::dynamic_pointer_cast<RpcResponse>(msg);
                 if (rsp_msg.get() == nullptr){
                     client_logger->ERROR("RPC 响应类型转换失败!");
+                    rsp_prom->set_exception(std::make_exception_ptr(std::runtime_error("RPC 响应类型错误")));
                     return;
                 }
                 if (rsp_msg->getRCode() != RCode::RCODE_OK){
                     client_logger->ERROR("RPC 请求出错 -> ID: %s, 原因: %s", msg->getMsgId().c_str(), errReason(rsp_msg->getRCode()).c_str());
+                    rsp_prom->set_exception(std::make_exception_ptr(std::runtime_error(errReason(rsp_msg->getRCode()))));
                     return;
                 }
                 rsp_prom->set_value(rsp_msg->getResult());
@@ -113,10 +116,12 @@ namespace myrpc{
                 auto rsp_msg = std::dynamic_pointer_cast<RpcResponse>(msg);
                 if (rsp_msg.get() == nullptr){
                     client_logger->ERROR("RPC 响应类型转换失败!");
+                    user_cb(Json::Value());
                     return;
                 }
                 if (rsp_msg->getRCode() != RCode::RCODE_OK){
                     client_logger->ERROR("RPC 请求出错 -> ID: %s, 原因: %s", msg->getMsgId().c_str(), errReason(rsp_msg->getRCode()).c_str());
+                    user_cb(Json::Value());
                     return;
                 }
                 user_cb(rsp_msg->getResult());

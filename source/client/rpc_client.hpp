@@ -36,9 +36,10 @@ namespace myrpc {
                 _heartbeat_wake.notify_all();
                 if (_heartbeat_thread.joinable()) _heartbeat_thread.join();
             }
-            bool registerMethod(const std::string &method, const Address &host){
+            bool registerMethod(const std::string &method, const Address &host,
+                                const Json::Value &schema = Json::Value()){
                 auto conn = _client->connection();
-                if (!conn || !_provider->registerMethod(conn, method, host)) return false;
+                if (!conn || !_provider->registerMethod(conn, method, host, schema)) return false;
                 {
                     std::lock_guard<std::mutex> lock(_heartbeat_mutex);
                     if (std::find(_registered.begin(), _registered.end(), std::make_pair(method, host)) == _registered.end())

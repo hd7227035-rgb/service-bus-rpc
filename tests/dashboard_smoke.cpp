@@ -1,47 +1,47 @@
-#include "examples/dashboard_call_api.hpp"
-#include <muduo/net/Buffer.h>
+#include <boost/asio.hpp>
+#include <boost/beast.hpp>
+#include "examples/beast_dashboard.hpp"
 #include <cassert>
-#include <cstring>
+#include <chrono>
 #include <iostream>
 
 int main() {
     using namespace myrpc::dashboard;
-    std::string value;
-    assert(decode("%7B%22a%22%3A2%7D", value) && value == "{\"a\":2}");
-    assert(!decode("%GG", value));
-    assert(!decode("%00", value));
-    assert(!decode("%", value));
-    assert(!decode(std::string(4097, 'x'), value));
-    auto makeRequest = [](const std::string& query, bool header) {
-        muduo::net::HttpRequest req;
-        const char path[] = "/api/rpc/call";
-        req.setPath(path, path + sizeof(path) - 1);
-        req.setQuery(query.data(), query.data() + query.size());
-        if (header) {
-            const char field[] = "X-Service-Bus-Console: 1";
-            req.addHeader(field, std::strchr(field, ':'), field + sizeof(field) - 1);
-        }
-        return req;
-    };
-    std::map<std::string, std::set<myrpc::Address>> none;
-    auto request = makeRequest("?method=add&params=%7B%22a%22%3A2%7D", true);
-    muduo::net::HttpResponse response(false);
-    callRpc(request, &response, none); // 空快照不建立套接字
-    auto malformed = makeRequest("?method=add&params=%GG", true);
-    muduo::net::HttpResponse invalid(false);
-    callRpc(malformed, &invalid, none);
-    auto forbidden = makeRequest("?method=add&params=%7B%7D", false);
-    muduo::net::HttpResponse rejected(false);
-    callRpc(forbidden, &rejected, none);
-    auto check = [](muduo::net::HttpResponse& resp, int status, const std::string& error) {
-        muduo::net::Buffer buffer;
-        resp.appendToBuffer(&buffer);
-        const std::string text = buffer.retrieveAllAsString();
-        assert(text.find("HTTP/1.1 " + std::to_string(status)) != std::string::npos);
-        assert(text.find(error) != std::string::npos);
-    };
-    check(response, 404, "ok");
-    check(invalid, 400, "ok");
-    check(rejected, 403, "ok");
-    std::cout << "dashboard parser smoke passed\n";
+    auto store = std::make_shared<myrpc::database::MemoryServiceStore>();
+    Json::Value schema(Json::arrayValue), field(Json::objectValue);
+    field["name"] = "a"; field["type"] = "integer"; schema.append(field);
+    assert(store->registerSchema("add", schema));
+    assert(store->schema("add") == schema);
+    Json::Value different(Json::arrayValue);
+    assert(!store->registerSchema("add", different));
+    Snapshot empty = [] { return std::map<std::string, std::set<myrpc::Address>>{}; };
+    Request get{http::verb::get, "/api/rpc/call", 11};
+    assert(handle(get, store, empty, "").result_int() == 405);
+    Request post{http::verb::post, "/api/rpc/call", 11};
+    post.set(http::field::content_type, "application/json");
+    post.set("X-Service-Bus-Console", "1");
+    post.body() = R"({"method":"add","params":{"a":2},"callType":"sync"})";
+    assert(handle(post, store, empty, "").result_int() == 404);
+    post.body() = "bad";
+    assert(handle(post, store, empty, "").result_int() == 400);
+    post.body() = R"({"method":"add","params":{},"callType":"callback"})";
+    assert(handle(post, store, empty, "").result_int() == 404);
+    post.erase("X-Service-Bus-Console");
+    assert(handle(post, store, empty, "").result_int() == 403);
+    Request methods{http::verb::get, "/api/methods", 11};
+    Snapshot live = [] { return std::map<std::string, std::set<myrpc::Address>>{{"add", {{"127.0.0.1", 8083}}}}; };
+    assert(handle(methods, store, live, "").body().find("integer") != std::string::npos);
+    // 三种适配路径均需在连接失败时完成，不能把错误响应悬挂在 Future/回调中。
+    myrpc::Address missing{"127.0.0.1", 1};
+    Json::Value args(Json::objectValue);
+    assert(invokeLocal(missing, "add", args).status != 200);
+    auto future = invokeFuture(missing, "add", args);
+    assert(future.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    assert(future.get().status != 200);
+    std::promise<RpcResult> done;
+    auto callback = done.get_future();
+    invokeCallback(missing, "add", args, [&done](RpcResult result) { done.set_value(result); });
+    assert(callback.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    assert(callback.get().status != 200);
+    std::cout << "dashboard smoke passed\n";
 }

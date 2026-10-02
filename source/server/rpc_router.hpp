@@ -60,6 +60,9 @@ namespace myrpc{
                 return _method;
             }
 
+            const std::vector<std::pair<std::string, VType>>& parameters() const { return _params_desc; }
+            VType resultType() const { return _result_type; }
+
         private:
             bool rtypecheck(const Json::Value &result){
                 return check(_result_type, result);

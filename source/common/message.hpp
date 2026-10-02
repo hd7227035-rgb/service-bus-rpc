@@ -83,7 +83,7 @@ namespace myrpc{
             }
             return true;
         }
-    
+
         void setTopicKey(const std::string &topickey){
             _msg_body[KEY_TOPIC_KEY] = topickey;
         }
@@ -104,7 +104,7 @@ namespace myrpc{
             return _msg_body[KEY_TOPIC_MSG].asString();
         }
     };
- 
+
     // 主机信息结构
     using Address = std::pair<std::string, int>;
     // 由Json格式请求消息子类继续派生成服务请求子类
@@ -131,7 +131,7 @@ namespace myrpc{
             }
             return true;
         }
-        
+
         void setMethod(const std::string &method){
             _msg_body[KEY_METHOD] = method;
         }
@@ -156,14 +156,17 @@ namespace myrpc{
         ServiceOpType getServiceOpType(){
             return static_cast<ServiceOpType>(_msg_body[KEY_OPTYPE].asInt());
         }
+        // 注册请求可选的参数描述；旧客户端不携带时保持兼容。
+        void setSchema(const Json::Value &schema){ _msg_body["schema"] = schema; }
+        Json::Value getSchema() const { return _msg_body.get("schema", Json::nullValue); }
     };
-    
+
     // 由Json格式的消息子类继续派生出Json格式响应消息子类
     class JsonResponse : public JsonMessage {
     public:
         using ptr = std::shared_ptr<JsonResponse>;
 
-        // 所有响应子类中都存在RCode响应码字段 所以直接放在响应基类中进行检查和设置 
+        // 所有响应子类中都存在RCode响应码字段 所以直接放在响应基类中进行检查和设置
         // 由派生类再根据特殊需要进行重写和添加
         virtual bool check() override {
             if (_msg_body[KEY_RCODE].isNull() == true || _msg_body[KEY_RCODE].isIntegral() == false){
@@ -172,7 +175,7 @@ namespace myrpc{
             }
             return true;
         }
-        
+
         virtual RCode getRCode(){
             return static_cast<RCode>(_msg_body[KEY_RCODE].asInt());
         }

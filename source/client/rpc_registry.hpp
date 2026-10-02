@@ -10,8 +10,10 @@ namespace myrpc {
             using ptr = std::shared_ptr<Provider>;
             Provider(const Requestor::ptr &requestor):_requestor(requestor){}
 
-            bool registerMethod(const BaseConnection::ptr &conn, const std::string &method, const Address &host){
+            bool registerMethod(const BaseConnection::ptr &conn, const std::string &method,
+                                const Address &host, const Json::Value &schema = Json::Value()){
                 auto svr_req = MessageFactory::create<ServiceRequest>();
+                svr_req->setSchema(schema);
                 svr_req->setMsgId(UuId::uuId());
                 svr_req->setMsgType(MsgType::REQ_SERVICE);
                 svr_req->setServiceOptype(ServiceOpType::SERVICE_REGISTRY);

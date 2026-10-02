@@ -1,6 +1,7 @@
 #pragma once
 #include "rpc_router.hpp"
 #include "../database/service_store.hpp"
+#include "../database/method_schema.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -236,6 +237,25 @@ namespace myrpc {
                 // 1.服务注册——a.新增服务提供者 b.服务上线通知 c.发送响应
                 if (optype == ServiceOpType::SERVICE_REGISTRY){
                     auto host = svr_req->getHost();
+                    auto method = svr_req->getMethod();
+                    auto schema = svr_req->getSchema();
+                    bool valid = !method.empty() && method.size() <= 128 &&
+                        host.second > 0 && host.second <= 65535 &&
+                        (schema.isNull() || database::validSchema(schema));
+                    if (valid) {
+                        auto it = _schemas.find(method);
+                        if (it != _schemas.end() && !it->second.isNull() && it->second != schema)
+                            valid = false;
+                    }
+                    if (valid && _store) {
+                        try { valid = _store->registerSchema(method, schema); }
+                        catch (const std::exception &e) {
+                            server_logger->ERROR("注册元数据存储失败: %s", e.what());
+                            valid = false;
+                        }
+                    }
+                    if (!valid) return registerResponse(conn, svr_req, RCode::RCODE_INVALID_PARAMS);
+                    if (!schema.isNull()) _schemas[method] = schema;
                     server_logger->INFO("服务注册: '%s' -> %s:%d",
                         svr_req->getMethod().c_str(), host.first.c_str(), host.second);
                     bool first = _providers->addProvider(conn, host, svr_req->getMethod());
@@ -301,12 +321,13 @@ namespace myrpc {
 
         private:
             // 服务注册响应
-            void registerResponse(const BaseConnection::ptr &conn, const ServiceRequest::ptr &svr_req){
+            void registerResponse(const BaseConnection::ptr &conn, const ServiceRequest::ptr &svr_req,
+                                  RCode code = RCode::RCODE_OK){
                 auto svr_rsp=MessageFactory::create<ServiceResponse>();
                 svr_rsp->setMsgId(svr_req->getMsgId());
                 svr_rsp->setMsgType(MsgType::RSP_SERVICE);
                 svr_rsp->setServiceOptype(ServiceOpType::SERVICE_REGISTRY);
-                svr_rsp->setRCode(RCode::RCODE_OK);
+                svr_rsp->setRCode(code);
                 conn->send(svr_rsp);
             }
             // 服务发现响应
@@ -344,6 +365,7 @@ namespace myrpc {
             ProviderManager::ptr _providers;
             DiscovererManager::ptr _discoverers;
             std::shared_ptr<database::ServiceStore> _store;
+            std::map<std::string, Json::Value> _schemas;
             // 串行化注册、心跳、扫描、断线和通知，避免旧事件覆盖新状态。
             std::recursive_mutex _operation_mutex;
         };

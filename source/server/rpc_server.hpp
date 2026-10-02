@@ -113,13 +113,25 @@ namespace myrpc {
                 // 向服务注册中心注册服务
                 if (_enableRegistry){
                     server_logger->INFO("向注册中心注册服务: '%s'", service->getMethod().c_str());
-                    _registry_client->registerMethod(service->getMethod(), _access_addr);
+                    _registry_client->registerMethod(service->getMethod(), _access_addr,
+                        serviceSchema(service));
                 }
                 // 向Rpc服务管理者中注册服务
                 _router->registerService(service);
             }
 
         private:
+            static Json::Value serviceSchema(const ServiceDescribe::ptr &service){
+                static const char* names[] = {"bool", "integer", "number", "string", "array", "object"};
+                Json::Value schema(Json::arrayValue);
+                for (const auto &[name, type] : service->parameters()) {
+                    Json::Value field(Json::objectValue);
+                    field["name"] = name;
+                    field["type"] = names[static_cast<int>(type)];
+                    schema.append(field);
+                }
+                return schema;
+            }
             Address _access_addr;
             Address _registry_server_addr;
             bool _enableRegistry;
