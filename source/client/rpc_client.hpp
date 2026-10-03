@@ -1,4 +1,7 @@
 #pragma once
+// 客户端组合层：注册、发现、RPC 及主题连接；复用 MuduoClient/Requestor/Dispatcher。
+// 注册定期心跳；RPC 可直连或发现后选路，三种 call 形式均支持选路策略；见 CONSOLE_HANDOFF.md §6–7。
+
 #include "../common/message.hpp"
 #include "../common/net.hpp"
 #include "../common/dispatcher.hpp"
@@ -83,7 +86,7 @@ namespace myrpc {
             std::thread _heartbeat_thread;
             std::vector<std::pair<std::string, Address>> _registered;
         };
-        
+
         // 服务发现客户端
         class DiscoveryClient {
         public:
@@ -105,8 +108,9 @@ namespace myrpc {
                 _client->setMessageCallBack(msg_cb);
                 _client->connect();
             }
-            bool serviceDiscover(const std::string &method, Address &host){
-                return _discoverer->serviceDiscover(_client->connection(), method, host);
+            bool serviceDiscover(const std::string &method, Address &host,
+                                 RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                return _discoverer->serviceDiscover(_client->connection(), method, host, strategy);
             }
 
         private:
@@ -144,7 +148,13 @@ namespace myrpc {
             }
 
             bool call(const std::string &method, const Json::Value &params, Json::Value &result){
-                BaseClient::ptr rpc_client = getRpcClient(method);
+                Address selected;
+                return call(method, params, result, selected);
+            }
+            bool call(const std::string &method, const Json::Value &params,
+                      Json::Value &result, Address &selected,
+                      RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy);
                 if (rpc_client.get() == nullptr){
                     return false;
                 }
@@ -156,7 +166,13 @@ namespace myrpc {
                 return _caller->call(conn, method, params, result);
             }
             bool call(const std::string &method, const Json::Value &params, RpcCaller::JsonRspFuture &result){
-                BaseClient::ptr rpc_client = getRpcClient(method);
+                Address selected;
+                return call(method, params, result, selected);
+            }
+            bool call(const std::string &method, const Json::Value &params,
+                      RpcCaller::JsonRspFuture &result, Address &selected,
+                      RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy);
                 if (rpc_client.get() == nullptr){
                     return false;
                 }
@@ -168,7 +184,13 @@ namespace myrpc {
                 return _caller->call(conn, method, params, result);
             }
             bool call(const std::string &method, const Json::Value &params, const RpcCaller::JsonRspCallBack &user_cb){
-                BaseClient::ptr rpc_client = getRpcClient(method);
+                Address selected;
+                return call(method, params, user_cb, selected);
+            }
+            bool call(const std::string &method, const Json::Value &params,
+                      const RpcCaller::JsonRspCallBack &user_cb, Address &selected,
+                      RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy);
                 if (rpc_client.get() == nullptr){
                     return false;
                 }
@@ -182,18 +204,21 @@ namespace myrpc {
 
         private:
             // 根据方法名查找Rpc客户端连接
-            BaseClient::ptr getRpcClient(const std::string &method){
+            BaseClient::ptr getRpcClient(const std::string &method, Address *selected = nullptr,
+                                         RoutingStrategy strategy = RoutingStrategy::RoundRobin){
                 BaseClient::ptr client;
                 if(_enablediscovery){
                     client_logger->DEBUG("服务发现模式已启用, 开始查找服务 '%s'", method.c_str());
                     // 如果是设置了服务发现功能 需要先进行服务发现获取可提供服务的主机地址
                     Address host;
-                    bool ret = _discovery_client->serviceDiscover(method, host);
+                    bool ret = _discovery_client->serviceDiscover(method, host, strategy);
                     if (ret == false){
                         client_logger->ERROR("服务发现失败, 无法找到 '%s' 服务的提供者", method.c_str());
                         return BaseClient::ptr();
                     }
                     // 根据获取到的主机地址到连接池中查找已存在的连接 不存在则创建新的连接
+                    if (selected) *selected = host;
+
                     client = getRpcClient(host);
                     if (client.get() == nullptr){
                         client_logger->INFO("连接池中无可用连接, 为 '%s' @ %s:%d 创建新连接", method.c_str(), host.first.c_str(), host.second);
@@ -257,16 +282,16 @@ namespace myrpc {
                     return std::hash<std::string>{}(add);
                 }
             };
- 
+
             bool _enablediscovery;                        // 用来标记当前Rpc客户端是否具有服务发现功能
             DiscoveryClient::ptr _discovery_client;       // 服务发现客户端——只有开启服务发现功能才需要
             Requestor::ptr _requestor;
             Dispatcher::ptr _dispatcher;
             RpcCaller::ptr _caller;
-            BaseClient::ptr _rpc_client;                  
+            BaseClient::ptr _rpc_client;
             std::mutex _mutex;
             // 连接池——开启服务发现功能才需要 用来存储已建立的Rpc客户端连接
-            std::unordered_map<Address, BaseClient::ptr, AddressHash> _rpc_client_pool; 
+            std::unordered_map<Address, BaseClient::ptr, AddressHash> _rpc_client_pool;
         };
         // 发布订阅客户端
         class TopicClient {
@@ -315,7 +340,7 @@ namespace myrpc {
             Requestor::ptr _requestor;
             Dispatcher::ptr _dispatcher;
             TopicManager::ptr _topic_manager;
-            BaseClient::ptr _topic_client;                  
+            BaseClient::ptr _topic_client;
         };
     }
 }

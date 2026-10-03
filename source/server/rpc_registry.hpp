@@ -1,4 +1,7 @@
 #pragma once
+// ProviderManager/PDManager 管理当前进程活连接、注册发现与上线/下线通知。
+// HealthMap 记录最近心跳与超时/离线状态；数据库历史不等于在线发现，见 CONSOLE_HANDOFF.md §6–7。
+
 #include "rpc_router.hpp"
 #include "../database/service_store.hpp"
 #include "../database/method_schema.hpp"
@@ -6,10 +9,14 @@
 #include <map>
 #include <set>
 #include <chrono>
-#include <set>
 
 namespace myrpc {
     namespace server {
+        static constexpr int HealthHealthy = 0;
+        static constexpr int HealthTimeout = 1;
+        static constexpr int HealthOffline = 2;
+        using HealthRecord = std::pair<std::chrono::steady_clock::time_point, int>;
+        using HealthMap = std::map<std::string, std::map<Address, HealthRecord>>;
         class ProviderManager {
         public:
             using ptr = std::shared_ptr<ProviderManager>;
@@ -48,6 +55,8 @@ namespace myrpc {
                     return p->_host == host;
                 });
                 providers.insert(it->second);
+                _health_history[method][host] = HealthRecord(it->second->last_seen, HealthHealthy);
+
                 return first;
             }
             // 当一个服务提供者断开连接后 需要获取它的相关信息——用于服务下线通知
@@ -60,7 +69,7 @@ namespace myrpc {
                 return Provider::ptr();
             }
             // 返回该连接离开后真正离线的方法；通知与持久化在锁外进行。
-            std::vector<std::string> delProvider(const BaseConnection::ptr &conn){
+            std::vector<std::string> delProvider(const BaseConnection::ptr &conn, int state = HealthOffline){
                 std::unique_lock<std::mutex> lock(_mutex);
                 auto it = _conn_provider.find(conn);
                 if (it == _conn_provider.end()) return {};
@@ -72,6 +81,7 @@ namespace myrpc {
                     if (std::none_of(providers.begin(), providers.end(), [&](const Provider::ptr &p) {
                         return p->_host == provider->_host;
                     })) offline.push_back(method);
+                    _health_history[method][provider->_host] = HealthRecord(provider->last_seen, state);
                     if (providers.empty()) _method_providers.erase(method);
                 }
                 _conn_provider.erase(it);
@@ -119,15 +129,12 @@ namespace myrpc {
                 }
                 return result;
             }
-            std::map<std::string, std::map<Address, long long>> healthSnapshot() {
+            HealthMap healthSnapshot() {
                 std::lock_guard<std::mutex> lock(_mutex);
-                const auto now = std::chrono::steady_clock::now();
-                std::map<std::string, std::map<Address, long long>> result;
+                auto result = _health_history;
                 for (const auto &entry : _method_providers) {
-                    for (const auto &provider : entry.second) {
-                        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - provider->last_seen).count();
-                        result[entry.first][provider->_host] = age;
-                    }
+                    for (const auto &provider : entry.second)
+                        result[entry.first][provider->_host] = HealthRecord(provider->last_seen, HealthHealthy);
                 }
                 return result;
             }
@@ -140,6 +147,7 @@ namespace myrpc {
             std::unordered_map<std::string, std::set<Provider::ptr>> _method_providers;
             // 建立连接与提供者之间的映射关系 用来表示一个连接对应了哪个服务提供者 一对一的关系
             std::unordered_map<BaseConnection::ptr, Provider::ptr> _conn_provider;
+            HealthMap _health_history;
         };
 
         class DiscovererManager {
@@ -243,7 +251,7 @@ namespace myrpc {
             }
 
 
-            std::map<std::string, std::map<Address, long long>> healthSnapshot() {
+            HealthMap healthSnapshot() {
                 std::lock_guard<std::recursive_mutex> lock(_operation_mutex);
                 return _providers->healthSnapshot();
             }
@@ -315,18 +323,18 @@ namespace myrpc {
                 std::lock_guard<std::recursive_mutex> lock(_operation_mutex);
                 auto connections = _providers->expired(timeout);
                 for (const auto &conn : connections) {
-                    onConnshutdown(conn);
+                    onConnshutdown(conn, HealthTimeout);
                     conn->shutdown();
                 }
             }
 
-            void onConnshutdown(const BaseConnection::ptr &conn){
+            void onConnshutdown(const BaseConnection::ptr &conn, int healthState = HealthOffline){
                 std::lock_guard<std::recursive_mutex> lock(_operation_mutex);
                 auto provider = _providers->getProvider(conn);
                 if (provider.get() != nullptr){
                     server_logger->INFO("服务提供者下线: %s:%d (提供 %zu 个服务)",
                         provider->_host.first.c_str(), provider->_host.second, provider->_methods.size());
-                    auto offline = _providers->delProvider(conn);
+                    auto offline = _providers->delProvider(conn, healthState);
                     for (const auto &method : offline){
                         if (_store) {
                             try { _store->markOffline(method, provider->_host); }

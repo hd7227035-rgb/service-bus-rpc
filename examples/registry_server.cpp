@@ -1,4 +1,6 @@
 #include <boost/asio.hpp>
+// 注册中心入口：TCP 默认 8081，HTTP/前端为下一端口；MySQL 仅在设置 SERVICE_BUS_DB_NAME 时启用。
+// 本机 auth_socket 用 localhost + SERVICE_BUS_DB_USER=service_bus_rpc；完整启动与风险见 CONSOLE_HANDOFF.md。
 #include <boost/beast.hpp>
 #include "beast_dashboard.hpp"
 #include "source/server/rpc_server.hpp"
@@ -34,10 +36,50 @@ int main(int argc, char** argv) {
     }
 #endif
     if (!store) store = std::make_shared<myrpc::database::MemoryServiceStore>();
+    myrpc::server_logger->INFO("管理数据存储模式: %s", dynamic_cast<myrpc::database::MemoryServiceStore*>(store.get()) ? "内存（未启用 MySQL 历史持久化）" : "MySQL");
+
     myrpc::server::RegisterServer server({"127.0.0.1", port}, store);
+    auto rpc_mutex = std::make_shared<std::mutex>();
+    myrpc::dashboard::RpcInvoker invoker = [rpc_mutex, port](
+            const std::string& method, const Json::Value& params,
+            const std::string& type, myrpc::Address& selected,
+            myrpc::client::RoutingStrategy strategy) {
+        static std::shared_ptr<myrpc::client::RpcClient> rpc_client;
+        static std::mutex client_mutex;
+        std::lock_guard<std::mutex> lock(*rpc_mutex);
+        if (!rpc_client) {
+            std::lock_guard<std::mutex> client_lock(client_mutex);
+            if (!rpc_client) {
+                rpc_client = std::make_shared<myrpc::client::RpcClient>(true, "127.0.0.1", port);
+            }
+        }
+        myrpc::dashboard::RpcResult result;
+        try {
+            if (type == "sync") {
+                if (rpc_client->call(method, params, result.value, selected, strategy)) result.status = 200;
+                else result.error = "原有 RpcClient 同步调用失败";
+            } else if (type == "future") {
+                myrpc::client::RpcCaller::JsonRspFuture future;
+                if (!rpc_client->call(method, params, future, selected, strategy)) result.error = "原有 RpcClient Future 调用发送失败";
+                else { result.value = future.get(); result.status = 200; }
+            } else {
+                auto done = std::make_shared<std::promise<Json::Value>>();
+                auto future = done->get_future();
+                if (!rpc_client->call(method, params,
+                        [done](const Json::Value& value) { done->set_value(value); }, selected, strategy)) {
+                    result.error = "原有 RpcClient 回调调用发送失败";
+                } else {
+                    result.value = future.get();
+                    if (result.value.isNull() || result.value.empty()) result.error = "原有 RpcClient 回调调用失败";
+                    else result.status = 200;
+                }
+            }
+        } catch (const std::exception& e) { result.error = e.what(); }
+        return result;
+    };
     std::thread http([&] {
         try { myrpc::dashboard::serve(port + 1, store, [&server] { return server.liveSnapshot(); },
-                                       SERVICE_BUS_FRONTEND_DIST, [&server] { return server.healthSnapshot(); }); }
+                                       SERVICE_BUS_FRONTEND_DIST, [&server] { return server.healthSnapshot(); }, invoker); }
         catch (const std::exception& e) { std::cerr << "HTTP 启动失败: " << e.what() << '\n'; std::exit(1); }
     });
     http.detach();

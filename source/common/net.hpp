@@ -1,4 +1,7 @@
 
+// 传输层适配：Muduo 缓冲区/连接/客户端/服务端接入 Base* 抽象和消息协议。
+// 后端整体调用链见 CONSOLE_HANDOFF.md §6。
+
 #pragma once
 #include <muduo/net/TcpServer.h>
 #include <muduo/net/TcpClient.h>
@@ -26,7 +29,7 @@ namespace myrpc{
             return _buffer->readableBytes();
         }
         virtual int32_t peekInt32() override {
-            return _buffer->peekInt32();  
+            return _buffer->peekInt32();
         }
         virtual void retrieveInt32() override {
             _buffer->retrieveInt32();
@@ -155,7 +158,7 @@ namespace myrpc{
             return _conn->connected();
         }
 
-    private: 
+    private:
         BaseProtocol::ptr _protocal;
         muduo::net::TcpConnectionPtr _conn;
     };
@@ -180,7 +183,7 @@ namespace myrpc{
         void start(){
             // 设置系统层的回调处理 先执行系统级别的回调处理 然后再最后执行用户层的回调处理
             _server.setConnectionCallback(std::bind(&MuduoServer::onConnection, this, std::placeholders::_1));
-            _server.setMessageCallback(std::bind(&MuduoServer::onMessage, this, 
+            _server.setMessageCallback(std::bind(&MuduoServer::onMessage, this,
                 std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
             _server.start();
             _baseloop.loop();
@@ -199,7 +202,7 @@ namespace myrpc{
                 }
                 if (_cb_conn){
                     _cb_conn(muduo_conn);
-                }  
+                }
             }
             // 连接关闭 从连接集合中删除对应的映射关系
             else{
@@ -260,7 +263,7 @@ namespace myrpc{
                 }
             }
         }
-  
+
     private:
         const size_t maxData = (1 << 16);
         BaseProtocol::ptr _protocal;        // 服务端中收到的所有连接都共享同一个协议对象
@@ -293,10 +296,10 @@ namespace myrpc{
             try {
                 // 关键：先断开网络连接，再清理资源
                 _client.disconnect();
-                
+
                 // 等待一小段时间，让网络线程完成清理
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                
+
                 // 再清理内部连接
                 std::unique_lock<std::mutex> lock(_conn_mutex);
                 if (_base_conn) {
@@ -373,7 +376,7 @@ namespace myrpc{
                 if (conn->connected()){
                     client_logger->INFO("连接已建立!");
                     _base_conn = ConnectionFactory::create<MuduoConnection>(_protocal, conn);
-                    lock.unlock(); 
+                    lock.unlock();
                     _downlatch.countDown();
                     if (_cb_conn){
                         _cb_conn(_base_conn);
@@ -382,7 +385,7 @@ namespace myrpc{
                 else{
                     client_logger->INFO("连接已关闭!");
                     _base_conn.reset();
-                    lock.unlock(); 
+                    lock.unlock();
                     if (_cb_close){
                         _cb_close(_base_conn);
                     }
@@ -395,7 +398,7 @@ namespace myrpc{
         void onMessage(const muduo::net::TcpConnectionPtr &conn, muduo::net::Buffer *buf, muduo::Timestamp){
             try {
                 auto base_buf = BufferFactory::create<MuduoBuffer>(buf);
-                while(true){   
+                while(true){
                     if (_protocal->canProcessed(base_buf) == false){
                         client_logger->DEBUG("缓冲区的数据不足!");
                         break;
@@ -439,7 +442,7 @@ namespace myrpc{
         muduo::CountDownLatch _downlatch;
         muduo::net::EventLoopThread _loopthread;
         muduo::net::EventLoop *_baseloop;
-        muduo::net::TcpClient _client; 
+        muduo::net::TcpClient _client;
     };
     // 通过工厂模式生成指定类型的客户端对象
     class ClientFactory{

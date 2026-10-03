@@ -1,4 +1,7 @@
 #pragma once
+// 服务端组合层：RegisterServer/RpcServer/TopicServer 接入 MuduoServer 与 Dispatcher。
+// 注册中心定期剔除超时节点；主题服务进程内状态与持久化记录不同，见 CONSOLE_HANDOFF.md §6–7。
+
 #include "../common/dispatcher.hpp"
 #include "../client/rpc_client.hpp"
 #include "rpc_router.hpp"
@@ -51,7 +54,7 @@ namespace myrpc {
             std::map<std::string, std::set<Address>> liveSnapshot() const {
                 return _pd_manager->liveSnapshot();
             }
-            std::map<std::string, std::map<Address, long long>> healthSnapshot() {
+            server::HealthMap healthSnapshot() {
                 return _pd_manager->healthSnapshot();
             }
 
@@ -150,8 +153,8 @@ namespace myrpc {
         {
         public:
             using ptr = std::shared_ptr<TopicServer>;
-            TopicServer(const Address &addr)
-                : _topic_manager(std::make_shared<TopicManager>()),
+            TopicServer(const Address &addr, std::shared_ptr<database::ServiceStore> store = nullptr)
+                : _topic_manager(std::make_shared<TopicManager>(std::move(store))),
                   _dispatcher(std::make_shared<Dispatcher>()),
                   _addr(addr)
             {

@@ -1,4 +1,7 @@
 #pragma once // 防止头文件被重复包含
+// 公共基础工具：initLoggers 初始化三套日志器；JsonUtil 和 UuId 用于消息序列化/请求标识。
+// 入口应先初始化日志；架构与当前部署说明见 CONSOLE_HANDOFF.md。
+
 
 #include <iostream>
 #include <string>
@@ -21,7 +24,7 @@ namespace myrpc{
         std::string pattern = "[%p][%t][%c][%f:%l] %m%n";
         mylog::loglevel::value level = mylog::loglevel::value::ERROR;
         // 1. 创建服务端全局日志器
-        { 
+        {
             const std::string server_logger_name = "server_logger";
             std::unique_ptr<mylog::LoggerBuilder> serverbuilder(new mylog::GlobalLoggerBuilder());
             serverbuilder->BuildLoggerName(server_logger_name);

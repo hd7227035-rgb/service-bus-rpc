@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
+# 头文件框架与示例/测试目标：MySQL 为可选编译依赖；主题示例目前置于 BUILD_TESTING 分支。
+# 部署及原有后端框架调用链见 CONSOLE_HANDOFF.md，旧 README 的主题接入说明已过时。
+
 project(service_bus_rpc LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -66,5 +69,13 @@ if(BUILD_TESTING)
         target_include_directories(mysql_smoke PRIVATE ${MYSQL_INCLUDE_DIR})
         target_link_libraries(mysql_smoke PRIVATE service_bus_rpc ${MYSQL_CLIENT_LIBRARY})
         # 集成测试需要本地数据库和 auth_socket 账号，手动运行，不加入默认 ctest。
+
+        add_executable(topic_server examples/topic_server.cpp)
+        target_include_directories(topic_server PRIVATE ${MYSQL_INCLUDE_DIR})
+        target_link_libraries(topic_server PRIVATE service_bus_rpc ${MYSQL_CLIENT_LIBRARY})
+
+        add_executable(topic_subscriber examples/topic_subscriber.cpp)
+        target_include_directories(topic_subscriber PRIVATE ${MYSQL_INCLUDE_DIR})
+        target_link_libraries(topic_subscriber PRIVATE service_bus_rpc ${MYSQL_CLIENT_LIBRARY})
     endif()
 endif()

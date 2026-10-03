@@ -1,6 +1,7 @@
 #include "source/server/rpc_server.hpp"
 #include <cstdlib>
 #include <iostream>
+#include <algorithm>
 
 int main(int argc, char** argv) {
     myrpc::initLoggers();
@@ -26,7 +27,35 @@ int main(int argc, char** argv) {
     myrpc::server::RpcServer server({"127.0.0.1", port}, distributed,
                                    {"127.0.0.1", registry_port});
     server.registryMethod(builder.build());
-    std::cout << "RPC add 服务监听 0.0.0.0:" << port
+    auto register_integral = [&](const std::string& name, auto callback) {
+        myrpc::server::SDescribeBuilder service;
+        service.setMethod(name);
+        service.setParamDescribe("a", myrpc::server::VType::INTEGRAL);
+        service.setParamDescribe("b", myrpc::server::VType::INTEGRAL);
+        service.setResultType(myrpc::server::VType::INTEGRAL);
+        service.setServiceCallBack(callback);
+        return service.build();
+    };
+    auto multiply = register_integral("multiply", [](const Json::Value& p, Json::Value& r) {
+        r = p["a"].asInt() * p["b"].asInt();
+    });
+    auto subtract = register_integral("subtract", [](const Json::Value& p, Json::Value& r) {
+        r = p["a"].asInt() - p["b"].asInt();
+    });
+    server.registryMethod(multiply);
+    server.registryMethod(subtract);
+    myrpc::server::SDescribeBuilder max_value;
+    max_value.setMethod("max_value");
+    max_value.setParamDescribe("values", myrpc::server::VType::ARRAY);
+    max_value.setResultType(myrpc::server::VType::INTEGRAL);
+    max_value.setServiceCallBack([](const Json::Value& p, Json::Value& r) {
+        int result = 0;
+        for (const auto& value : p["values"]) if (value.isInt()) result = std::max(result, value.asInt());
+        r = result;
+    });
+    server.registryMethod(max_value.build());
+    std::cout << "RPC 节点监听 0.0.0.0:" << port
+              << "；重复方法: add, multiply, subtract, max_value"
               << (distributed ? "（已向注册中心注册）" : "（独立模式）") << std::endl;
     server.start();
 }

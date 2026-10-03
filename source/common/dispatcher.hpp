@@ -1,4 +1,7 @@
 #pragma once
+// 框架消息分发：按 MsgType 找到已注册处理器；模板回调转换消息类型后交给业务模块。
+// 注册/RPC/主题服务分别注册自己的回调；调用链见 CONSOLE_HANDOFF.md §6。
+
 #include <unordered_map>
 #include "net.hpp"
 
@@ -24,7 +27,7 @@ namespace myrpc{
             auto type_msg = std::dynamic_pointer_cast<MType>(msg);
             _handler(conn, type_msg);
         }
-    
+
     private:
         new_MessageCallBack _handler;
     };
@@ -57,6 +60,6 @@ namespace myrpc{
     private:
         std::mutex _mutex;
         //哈希表中不再直接存储特定消息的回调处理 而是封装后的消息回调的基类指针
-        std::unordered_map<MsgType, CallBack::ptr> _handlers; 
+        std::unordered_map<MsgType, CallBack::ptr> _handlers;
     };
 }

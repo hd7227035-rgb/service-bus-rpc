@@ -1,4 +1,8 @@
 #pragma once
+// ServiceStore 抽象 RPC 注册历史/元数据与主题记录；MemoryServiceStore 不跨进程持久化，
+// 其主题方法沿用接口默认行为（不保存主题列表/事件）。在线发现仍以 ProviderManager 活连接为准。
+// 当前两个进程的存储边界与限制见 CONSOLE_HANDOFF.md §3、§6–7。
+
 #include "../common/message.hpp"
 #include <chrono>
 #include <map>
@@ -28,6 +32,16 @@ public:
                             bool, double, const std::string&) {}
     virtual Json::Value callHistory(unsigned int) const { return Json::Value(Json::arrayValue); }
     virtual Json::Value eventHistory(unsigned int) const { return Json::Value(Json::arrayValue); }
+
+    // 主题持久化接口
+    virtual bool createTopic(const std::string&) { return true; }
+    virtual bool removeTopic(const std::string&) { return true; }
+    virtual bool recordTopicMessage(const std::string&, const std::string&, const std::string&) { return true; }
+    virtual bool recordSubscription(const std::string&, const std::string&, bool) { return true; }
+    virtual bool recordTopicEvent(const std::string&, const std::string&, const std::string&) { return true; }
+    virtual Json::Value topicSnapshot() const { return Json::Value(Json::arrayValue); }
+    virtual Json::Value topicMessages(const std::string&, unsigned int) const { return Json::Value(Json::arrayValue); }
+    virtual Json::Value topicEvents(unsigned int) const { return Json::Value(Json::arrayValue); }
 };
 
 // 无外部依赖的测试替身；不跨进程持久化。

@@ -21,11 +21,11 @@ int main() {
     post.set(http::field::content_type, "application/json");
     post.set("X-Service-Bus-Console", "1");
     post.body() = R"({"method":"add","params":{"a":2},"callType":"sync"})";
-    assert(handle(post, store, empty, "").result_int() == 404);
+    assert(handle(post, store, empty, "").result_int() == 503);
     post.body() = "bad";
     assert(handle(post, store, empty, "").result_int() == 400);
     post.body() = R"({"method":"add","params":{},"callType":"callback"})";
-    assert(handle(post, store, empty, "").result_int() == 404);
+    assert(handle(post, store, empty, "").result_int() == 503);
     post.erase("X-Service-Bus-Console");
     assert(handle(post, store, empty, "").result_int() == 403);
     Request methods{http::verb::get, "/api/methods", 11};
@@ -34,23 +34,43 @@ int main() {
     Request events{http::verb::get, "/api/events", 11};
     assert(handle(events, store, live, "").body().find("events") != std::string::npos);
     HealthSnapshot health = [] {
-        return std::map<std::string, std::map<myrpc::Address, long long>>{
-            {"add", {{{"127.0.0.1", 8083}, 120}}}};
+        std::map<std::string, std::map<myrpc::Address, HealthRecord>> result;
+        result["add"][myrpc::Address{"127.0.0.1", 8083}] = HealthRecord(
+            std::chrono::steady_clock::now() - std::chrono::milliseconds(120), 0);
+        return result;
     };
     Request healthRequest{http::verb::get, "/api/health", 11};
     assert(handle(healthRequest, store, live, "", health).body().find("last_seen_ms") != std::string::npos);
 
-    // 三种适配路径均需在连接失败时完成，不能把错误响应悬挂在 Future/回调中。
-    myrpc::Address missing{"127.0.0.1", 1};
-    Json::Value args(Json::objectValue);
-    assert(invokeLocal(missing, "add", args).status != 200);
-    auto future = invokeFuture(missing, "add", args);
-    assert(future.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
-    assert(future.get().status != 200);
-    std::promise<RpcResult> done;
-    auto callback = done.get_future();
-    invokeCallback(missing, "add", args, [&done](RpcResult result) { done.set_value(result); });
-    assert(callback.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
-    assert(callback.get().status != 200);
+    // 未注入原有 RpcClient 时，HTTP 适配层应明确返回不可用，而不是自行创建另一套 RPC 客户端。
+    Request unavailable{http::verb::post, "/api/rpc/call", 11};
+    unavailable.set(http::field::content_type, "application/json");
+    unavailable.set("X-Service-Bus-Console", "1");
+    unavailable.body() = R"({"method":"add","params":{},"callType":"sync"})";
+    assert(handle(unavailable, store, live, "", {}, {}).result_int() == 503);
     std::cout << "dashboard smoke passed\n";
+    myrpc::client::MethodHost hosts({{"127.0.0.1", 9001}, {"127.0.0.1", 9002}});
+    assert(hosts.chooseHost() == myrpc::Address("127.0.0.1", 9001));
+    assert(hosts.chooseHost() == myrpc::Address("127.0.0.1", 9002));
+    for (int i = 0; i < 30; ++i) {
+        auto host = hosts.chooseHost(myrpc::client::RoutingStrategy::Random);
+        assert(host.second == 9001 || host.second == 9002);
+    }
+    hosts.removeHost({"127.0.0.1", 9002});
+    assert(hosts.chooseHost(myrpc::client::RoutingStrategy::LeastUsed).second == 9001);
+    post.set("X-Service-Bus-Console", "1");
+    post.body() = R"({"method":"add","params":{},"callType":"sync","count":4,"routing":"least_used"})";
+    int invoked = 0;
+    RpcInvoker fake = [&invoked](const std::string&, const Json::Value&, const std::string&,
+                                  myrpc::Address& addr, myrpc::client::RoutingStrategy strategy) {
+        assert(strategy == myrpc::client::RoutingStrategy::LeastUsed);
+        addr = {"127.0.0.1", 9001}; ++invoked;
+        return RpcResult{200, "", Json::Value(invoked)};
+    };
+    auto batch = handle(post, store, live, "", {}, fake);
+    assert(batch.result_int() == 200 && invoked == 4);
+    assert(batch.body().find("\"count\":4") != std::string::npos);
+    post.body() = R"({"method":"add","params":{},"callType":"sync","count":101})";
+    assert(handle(post, store, live, "", {}, fake).result_int() == 400);
+
 }

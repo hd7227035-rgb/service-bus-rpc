@@ -1,5 +1,8 @@
 
 #pragma once
+// 框架抽象层：消息、协议、连接和客户端/服务端接口；Muduo 适配在 net.hpp。
+// 从具体运行入口到请求流向见仓库根目录 CONSOLE_HANDOFF.md §6。
+
 #include <string>
 #include <memory>
 #include <functional>

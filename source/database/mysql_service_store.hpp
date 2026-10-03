@@ -1,4 +1,7 @@
 #pragma once
+// MySQL 同步串行 ServiceStore：构造时检查 RPC/主题表并重置遗留在线标记。
+// 记录主题操作不代表重启后自动恢复 TCP 订阅；迁移/认证/跨进程数据边界见 CONSOLE_HANDOFF.md。
+
 #include "service_store.hpp"
 #include "method_schema.hpp"
 #include <mysql/mysql.h>
@@ -43,6 +46,10 @@ public:
             if (!check) throw std::runtime_error(mysql_error(db_));
             mysql_free_result(check);
             exec("UPDATE service_providers SET status='offline' WHERE status='online'");
+            exec("SELECT id FROM topics LIMIT 0");
+            check = mysql_store_result(db_);
+            if (!check) throw std::runtime_error(mysql_error(db_));
+            mysql_free_result(check);
         } catch (...) {
             mysql_close(db_);
             db_ = nullptr;
@@ -182,6 +189,126 @@ public:
         mysql_free_result(res); return rows;
     }
 
+    bool createTopic(const std::string& topic_name) override {
+        if (topic_name.empty() || topic_name.size() > 128) return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        try {
+            exec(("INSERT INTO topics(topic_name) VALUES(" + quote(topic_name) + ")").c_str());
+            exec(("INSERT INTO topic_events(topic_name,event_type) VALUES(" + quote(topic_name) + ",'created')").c_str());
+            return true;
+        } catch (...) { return false; }
+    }
+
+    bool removeTopic(const std::string& topic_name) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        try {
+            exec(("UPDATE topics SET deleted_at=CURRENT_TIMESTAMP WHERE topic_name=" + quote(topic_name) + " AND deleted_at IS NULL").c_str());
+            exec(("INSERT INTO topic_events(topic_name,event_type) VALUES(" + quote(topic_name) + ",'deleted')").c_str());
+            return mysql_affected_rows(db_) > 0;
+        } catch (...) { return false; }
+    }
+
+    bool recordTopicMessage(const std::string& topic_name, const std::string& message, const std::string& publisher) override {
+        if (topic_name.empty() || message.size() > 65535) return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        try {
+            exec(("INSERT INTO topic_messages(topic_name,message_body,publisher_info) VALUES(" +
+                  quote(topic_name) + "," + quote(message) + "," + quote(publisher.substr(0, 256)) + ")").c_str());
+            return true;
+        } catch (...) { return false; }
+    }
+
+    bool recordSubscription(const std::string& topic_name, const std::string& subscriber, bool subscribe) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        try {
+            if (subscribe) {
+                exec(("INSERT INTO topic_subscriptions(topic_name,subscriber_info) VALUES(" +
+                      quote(topic_name) + "," + quote(subscriber.substr(0, 256)) + ")").c_str());
+                exec(("INSERT INTO topic_events(topic_name,event_type,event_data) VALUES(" +
+                      quote(topic_name) + ",'subscribed'," + quote(subscriber.substr(0, 256)) + ")").c_str());
+            } else {
+                exec(("UPDATE topic_subscriptions SET unsubscribed_at=CURRENT_TIMESTAMP WHERE topic_name=" +
+                      quote(topic_name) + " AND subscriber_info=" + quote(subscriber.substr(0, 256)) +
+                      " AND unsubscribed_at IS NULL").c_str());
+                exec(("INSERT INTO topic_events(topic_name,event_type,event_data) VALUES(" +
+                      quote(topic_name) + ",'unsubscribed'," + quote(subscriber.substr(0, 256)) + ")").c_str());
+            }
+            return true;
+        } catch (...) { return false; }
+    }
+
+    bool recordTopicEvent(const std::string& topic_name, const std::string& event_type, const std::string& event_data) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        try {
+            exec(("INSERT INTO topic_events(topic_name,event_type,event_data) VALUES(" +
+                  quote(topic_name) + "," + quote(event_type.substr(0, 32)) + "," + quote(event_data.substr(0, 512)) + ")").c_str());
+            return true;
+        } catch (...) { return false; }
+    }
+
+    Json::Value topicSnapshot() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exec("SELECT t.topic_name, COUNT(DISTINCT s.subscriber_info) as sub_count, "
+             "COUNT(DISTINCT m.id) as msg_count, MAX(m.published_at) as last_published "
+             "FROM topics t LEFT JOIN topic_subscriptions s ON t.topic_name=s.topic_name AND s.unsubscribed_at IS NULL "
+             "LEFT JOIN topic_messages m ON t.topic_name=m.topic_name "
+             "WHERE t.deleted_at IS NULL GROUP BY t.topic_name ORDER BY t.created_at DESC");
+        MYSQL_RES* res = mysql_store_result(db_);
+        if (!res) throw std::runtime_error(mysql_error(db_));
+        Json::Value rows(Json::arrayValue);
+        MYSQL_ROW row;
+        while ((row = mysql_fetch_row(res))) {
+            Json::Value item(Json::objectValue);
+            item["topic"] = row[0];
+            item["subscribers"] = std::stoi(row[1] ? row[1] : "0");
+            item["messages"] = std::stoi(row[2] ? row[2] : "0");
+            item["last_published"] = row[3] ? row[3] : "";
+            rows.append(item);
+        }
+        mysql_free_result(res);
+        return rows;
+    }
+
+    Json::Value topicMessages(const std::string& topic_name, unsigned int limit) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exec(("SELECT id,message_body,publisher_info,published_at FROM topic_messages WHERE topic_name=" +
+              quote(topic_name) + " ORDER BY id DESC LIMIT " + std::to_string(std::min(limit, 100u))).c_str());
+        MYSQL_RES* res = mysql_store_result(db_);
+        if (!res) throw std::runtime_error(mysql_error(db_));
+        Json::Value rows(Json::arrayValue);
+        MYSQL_ROW row;
+        while ((row = mysql_fetch_row(res))) {
+            Json::Value item(Json::objectValue);
+            item["id"] = Json::UInt64(std::stoull(row[0]));
+            item["message"] = row[1];
+            item["publisher"] = row[2];
+            item["published_at"] = row[3];
+            rows.append(item);
+        }
+        mysql_free_result(res);
+        return rows;
+    }
+
+    Json::Value topicEvents(unsigned int limit) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exec(("SELECT id,topic_name,event_type,event_data,created_at FROM topic_events ORDER BY id DESC LIMIT " +
+              std::to_string(std::min(limit, 100u))).c_str());
+        MYSQL_RES* res = mysql_store_result(db_);
+        if (!res) throw std::runtime_error(mysql_error(db_));
+        Json::Value rows(Json::arrayValue);
+        MYSQL_ROW row;
+        while ((row = mysql_fetch_row(res))) {
+            Json::Value item(Json::objectValue);
+            item["id"] = Json::UInt64(std::stoull(row[0]));
+            item["topic"] = row[1];
+            item["type"] = row[2];
+            item["data"] = row[3] ? row[3] : "";
+            item["created_at"] = row[4];
+            rows.append(item);
+        }
+        mysql_free_result(res);
+        return rows;
+    }
 
 private:
     std::string quote(const std::string& value) const {

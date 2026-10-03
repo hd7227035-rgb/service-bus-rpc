@@ -1,4 +1,7 @@
 #pragma once
+// 原有主题 TCP 协议的服务端管理器：维护进程内主题、订阅连接并推送消息。
+// 存储接口记录主题活动，但不能替代进程内状态恢复；详见 CONSOLE_HANDOFF.md §5–7。
+
 #include "../common/net.hpp"
 #include "../common/message.hpp"
 #include <unordered_set>
@@ -9,10 +12,11 @@ namespace myrpc {
         class TopicManager {
         public:
             using ptr = std::shared_ptr<TopicManager>;
-            TopicManager(){}
+            TopicManager(std::shared_ptr<database::ServiceStore> store = nullptr)
+                : _store(std::move(store)) {}
         private:
             // 订阅者类
-            struct Subscriber { 
+            struct Subscriber {
                 using ptr = std::shared_ptr<Subscriber>;
                 Subscriber(const BaseConnection::ptr &conn) :_conn(conn) {}
                 // 订阅者增加新的订阅主题
@@ -56,9 +60,9 @@ namespace myrpc {
                 std::string _topic_name;                                      // 主题名称
                 std::unordered_set<Subscriber::ptr> _subscriber_obj;        // 订阅该主题的所有订阅者对象
             };
- 
+
         public:
-            // 主题请求的回调处理——注册到Dispatcher消息分发器中 
+            // 主题请求的回调处理——注册到Dispatcher消息分发器中
             void onTopicRequest(const BaseConnection::ptr &conn, TopicRequest::ptr &top_req){
                 TopicOpType optype = top_req->getTopicOpType();
                 std::string topic_name = top_req->getTopicKey();
@@ -69,7 +73,7 @@ namespace myrpc {
                         topicCreate(conn, top_req);
                         break;
                     case TopicOpType::TOPIC_REMOVE:
-                        topicRemove(conn, top_req); 
+                        topicRemove(conn, top_req);
                         break;
                     case TopicOpType::TOPIC_SUBSCRIBE:
                         ret = topicSubscrible(conn, top_req);
@@ -91,12 +95,12 @@ namespace myrpc {
                 }
                 return topicResponse(conn, top_req, RCode::RCODE_OK);
             }
-            // 连接关闭的回调处理——注册到Dispatcher消息分发器中 
+            // 连接关闭的回调处理——注册到Dispatcher消息分发器中
             void onConnshutdown(const BaseConnection::ptr &conn){
                 std::vector<Topic::ptr> topics;
                 Subscriber::ptr subscribe;
                 // 1.根据连接查找是否是订阅者关联的连接关闭
-                //   不是订阅者关联的连接关闭直接返回 是先获取订阅者对象 
+                //   不是订阅者关联的连接关闭直接返回 是先获取订阅者对象
                 //   是先获取订阅者对象 然后依次获取订阅的所有主题对象并删除连接和订阅者的映射关系
                 {
                     std::unique_lock<std::mutex> lock(_mutex);
@@ -114,6 +118,7 @@ namespace myrpc {
                             continue;
                         }
                         topics.push_back(topic_it->second);
+                        if (_store) _store->recordSubscription(topic_name, subscriberId(conn), false);
                     }
                     _subscribers.erase(sub_it);
                 }
@@ -124,6 +129,10 @@ namespace myrpc {
             }
 
         private:
+            // 同一连接在订阅和取消订阅时使用同一标识；不同客户端不共用数据库计数。
+            static std::string subscriberId(const BaseConnection::ptr &conn) {
+                return "connection-" + std::to_string(reinterpret_cast<std::uintptr_t>(conn.get()));
+            }
             // 主题创建
             void topicCreate(const BaseConnection::ptr &conn, const TopicRequest::ptr &top_req){
                 std::unique_lock<std::mutex> lock(_mutex);
@@ -131,6 +140,7 @@ namespace myrpc {
                 server_logger->DEBUG("创建主题: '%s'", topic_name.c_str());
                 auto topic = std::make_shared<Topic>(topic_name);
                 _topics.insert(std::make_pair(topic_name, topic));
+                if (_store) _store->createTopic(topic_name);
             }
             // 主题删除
             void topicRemove(const BaseConnection::ptr &conn, const TopicRequest::ptr &top_req){
@@ -149,6 +159,7 @@ namespace myrpc {
                     topic = it_top->second;
                     subscribers = topic->_subscriber_obj;
                     _topics.erase(it_top);
+                    if (_store) _store->removeTopic(topic_name);
                 }
                 // 2.依次遍历获取到的订阅者对象 删除主题
                 for (auto &subscriber : subscribers){
@@ -182,8 +193,9 @@ namespace myrpc {
                 // 2.在主题对象中新增一个订阅者对象关联的连接 在订阅者对象中新增订阅主题
                 topic->addSubscriber(subscriber);
                 subscriber->addTopic(topic_name);
+                if (_store) _store->recordSubscription(topic_name, subscriberId(conn), true);
                 return true;
-            } 
+            }
             // 主题取消订阅
             void topicCancel(const BaseConnection::ptr &conn, const TopicRequest::ptr &top_req){
                 // 1.根据订阅的主题找到主题对象 以及订阅者对象
@@ -207,6 +219,7 @@ namespace myrpc {
                 }
                 if(subscriber){
                     subscriber->removeTopic(topic_name);
+                    if (_store) _store->recordSubscription(topic_name, subscriberId(conn), false);
                 }
             }
             // 主题发布
@@ -223,6 +236,7 @@ namespace myrpc {
                     topic = topic_it->second;
                 }
                 topic->pushMessage(top_req);
+                if (_store) _store->recordTopicMessage(topic_name, top_req->getTopicMsg(), "publisher");
                 return true;
             }
 
@@ -247,6 +261,7 @@ namespace myrpc {
             std::mutex _mutex;
             std::unordered_map<std::string, Topic::ptr> _topics;                     // 主题对象的集合
             std::unordered_map<BaseConnection::ptr, Subscriber::ptr> _subscribers;   // 订阅者对象的集合
+            std::shared_ptr<database::ServiceStore> _store;                          // 持久化存储
         };
     }
 }
