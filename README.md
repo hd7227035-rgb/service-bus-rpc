@@ -58,7 +58,7 @@ curl http://127.0.0.1:8082/api/services
 ./build/mysql_smoke
 ```
 
-其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；支持 GET `/`、`/assets/`、`/api/services`、`/api/discovery`、`/api/methods`、`/api/rpc/history` 以及 POST `/api/rpc/call`。无数据库配置时历史接口返回空列表并标注 `not_configured`，方法描述保存在内存中，实时发现仍可工作。主题操作尚未接入。
+其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；支持 GET `/`、`/assets/`、`/api/services`、`/api/discovery`、`/api/methods`、`/api/events`、`/api/health`、`/api/rpc/history` 以及 POST `/api/rpc/call`。`/api/health` 展示当前节点最近心跳年龄，注册中心 90 秒无心跳自动剔除。无数据库配置时历史接口返回空列表并标注 `not_configured`，方法描述保存在内存中，实时发现仍可工作。主题操作尚未接入。
 
 `service_providers` 保存注册历史；**服务发现仅使用本进程当前有效注册连接**，不从数据库恢复在线提供者。启动时将遗留的 online 行重置为 offline。新增 `rpc_methods`、`rpc_parameters`、`rpc_call_records` 和 `provider_events`，合计五张有外键关系的表。相同方法、地址可由多条连接持有，最后一条断开才记录离线。存储为同步串行实现，没有连接池；`last_heartbeat` 仅在注册时赋值，心跳不更新该数据库字段。网页调用历史不含终端客户端的调用，也不保存完整入参或结果。
 

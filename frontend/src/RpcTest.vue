@@ -65,6 +65,6 @@ async function call() {
     </form>
     <div v-if="!methods.length" class="alert rpc-notice">当前没有可调用的本机节点，请先启动服务。</div>
   </section>
-  <section v-if="output" class="panel rpc-panel" aria-live="polite"><div class="panel-head"><div><h2>调用结果</h2><p>{{ output.duration_ms === undefined ? '参数尚未发送' : `总耗时 ${output.duration_ms.toFixed(2)} ms` }}</p></div><span class="pill" :class="output.ok ? 'online' : 'offline'">{{ output.ok ? '成功' : '失败' }}</span></div><pre>{{ JSON.stringify(output, null, 2) }}</pre></section>
+  <section v-if="output" class="panel rpc-panel" aria-live="polite"><div class="panel-head"><div><h2>调用结果</h2><p>{{ output.duration_ms === undefined ? '参数尚未发送' : `总耗时 ${output.duration_ms.toFixed(2)} ms` }}</p><p v-if="output.host">实际响应节点：<span class="mono">{{ output.host }}:{{ output.port }}</span></p></div><span class="pill" :class="output.ok ? 'online' : 'offline'">{{ output.ok ? '成功' : '失败' }}</span></div><pre>{{ JSON.stringify(output, null, 2) }}</pre></section>
   <section class="panel rpc-panel"><div class="panel-head"><div><h2>网页调用历史</h2><button @click="refresh">刷新</button></div></div><div class="table-wrap"><table><thead><tr><th>时间</th><th>方法</th><th>方式</th><th>耗时</th><th>状态</th></tr></thead><tbody><tr v-for="row in records" :key="row.id"><td>{{ row.created_at }}</td><td>{{ row.method }}</td><td>{{ row.callType }}</td><td>{{ row.duration_ms.toFixed(2) }} ms</td><td>{{ row.ok ? '成功' : row.error }}</td></tr><tr v-if="!records.length"><td colspan="5">暂无记录（未配置 MySQL 时不持久化）</td></tr></tbody></table></div></section>
 </template>

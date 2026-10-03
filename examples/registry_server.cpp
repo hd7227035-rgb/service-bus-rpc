@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
     myrpc::server::RegisterServer server({"127.0.0.1", port}, store);
     std::thread http([&] {
         try { myrpc::dashboard::serve(port + 1, store, [&server] { return server.liveSnapshot(); },
-                                       SERVICE_BUS_FRONTEND_DIST); }
+                                       SERVICE_BUS_FRONTEND_DIST, [&server] { return server.healthSnapshot(); }); }
         catch (const std::exception& e) { std::cerr << "HTTP 启动失败: " << e.what() << '\n'; std::exit(1); }
     });
     http.detach();

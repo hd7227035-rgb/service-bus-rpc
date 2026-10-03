@@ -5,12 +5,14 @@ const page = ref('services')
 
 const live = ref([])
 const history = ref([])
-const source = ref('not_configured')
+const health = ref([])
+const healthTimeout = ref(90)
+const eventSource = ref('not_configured')
 const error = ref('')
 const updated = ref('')
 const loading = ref(false)
 const filter = ref('')
-const status = ref('all')
+const statusFilter = ref('all')
 let timer
 let controller
 
@@ -18,7 +20,7 @@ const onlineMethods = computed(() => new Set(live.value.map(row => row.method)).
 const liveNodes = computed(() => new Set(live.value.map(row => `${row.host}:${row.port}`)).size)
 const shownLive = computed(() => live.value.filter(row => row.method.includes(filter.value)))
 const shownHistory = computed(() => history.value.filter(row =>
-  row.method.includes(filter.value) && (status.value === 'all' || row.status === status.value)))
+  row.method.includes(filter.value) && (statusFilter.value === 'all' || row.status === statusFilter.value)))
 
 async function readJson(path, signal) {
   const response = await fetch(path, { cache: 'no-store', signal })
@@ -31,24 +33,26 @@ async function refresh() {
   controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 5000)
   try {
-    // 各接口分别更新，失败时清除过期数据，避免把旧快照冒充为当前状态。
-    const [discovery, services] = await Promise.all([
+    const [discovery, services, eventData, healthData] = await Promise.all([
       readJson('/api/discovery', controller.signal),
-      readJson('/api/services', controller.signal)
+      readJson('/api/services', controller.signal),
+      readJson('/api/events', controller.signal),
+      readJson('/api/health', controller.signal)
     ])
     live.value = discovery.providers ?? []
     history.value = services.services ?? []
+    events.value = eventData.events ?? []
+    health.value = healthData.providers ?? []
+    healthTimeout.value = healthData.timeout_seconds ?? 90
     source.value = services.source
+    eventSource.value = eventData.source ?? 'not_configured'
     updated.value = new Date().toLocaleTimeString()
     error.value = ''
   } catch (e) {
-    live.value = []
-    history.value = []
-    updated.value = ''
+    live.value = []; history.value = []; events.value = []; health.value = []; updated.value = ''
     error.value = e.name === 'AbortError' ? '请求超时，请检查注册中心是否在运行' : e.message
   } finally {
-    clearTimeout(timeout)
-    loading.value = false
+    clearTimeout(timeout); loading.value = false
   }
 }
 onMounted(() => { refresh(); timer = setInterval(refresh, 3000) })
@@ -84,10 +88,23 @@ onUnmounted(() => { clearInterval(timer); controller?.abort() })
             <tr v-if="!shownLive.length"><td colspan="4" class="empty">{{ filter ? '没有匹配的在线服务' : '暂无可发现服务。启动服务端并注册后会自动出现。' }}</td></tr>
           </tbody></table></div>
         </section>
-        <section class="panel"><div class="panel-head"><div><h2>历史注册记录 <span class="count">{{ shownHistory.length }}</span></h2><p>来源：数据库持久化状态；存储故障时可能滞后，不作为服务发现依据。</p></div><label class="search">状态 <select v-model="status"><option value="all">全部</option><option value="online">在线</option><option value="offline">离线</option></select></label></div>
+        <section class="panel"><div class="panel-head"><div><h2>心跳与健康状态 <span class="count">{{ health.length }}</span></h2><p>最近心跳年龄；超过 {{ healthTimeout }} 秒无心跳后由注册中心自动剔除。</p></div></div>
+          <div class="table-wrap"><table><thead><tr><th>方法</th><th>节点</th><th>最近心跳</th><th>状态</th></tr></thead><tbody>
+            <tr v-for="row in health" :key="`${row.method}-${row.host}-${row.port}`"><td><b>{{ row.method }}</b></td><td class="mono">{{ row.host }}:{{ row.port }}</td><td>{{ row.last_seen_ms < 1000 ? '刚刚' : `${Math.floor(row.last_seen_ms / 1000)} 秒前` }}</td><td><span class="pill" :class="row.healthy ? 'online' : 'offline'">● {{ row.healthy ? '健康' : '超时' }}</span></td></tr>
+            <tr v-if="!health.length"><td colspan="4" class="empty">暂无在线节点心跳数据</td></tr>
+          </tbody></table></div>
+        </section>
+
+        <section class="panel"><div class="panel-head"><div><h2>历史注册记录 <span class="count">{{ shownHistory.length }}</span></h2><p>来源：数据库持久化状态；存储故障时可能滞后，不作为服务发现依据。</p></div><label class="search">状态 <select v-model="statusFilter"><option value="all">全部</option><option value="online">在线</option><option value="offline">离线</option></select></label></div>
           <div class="table-wrap"><table><thead><tr><th>服务方法</th><th>主机地址</th><th>端口</th><th>记录状态</th></tr></thead><tbody>
             <tr v-for="row in shownHistory" :key="`${row.method}-${row.host}-${row.port}`"><td><b>{{ row.method }}</b></td><td class="mono">{{ row.host }}</td><td class="mono">{{ row.port }}</td><td><span class="pill" :class="row.status">● {{ row.status === 'online' ? '在线' : '离线' }}</span></td></tr>
             <tr v-if="!shownHistory.length"><td colspan="4" class="empty">{{ source === 'not_configured' ? '未配置持久化存储' : '暂无匹配的历史记录' }}</td></tr>
+          </tbody></table></div>
+        </section>
+        <section class="panel"><div class="panel-head"><div><h2>节点事件流 <span class="count">{{ events.length }}</span></h2><p>按时间倒序显示最近的上线与下线事件。</p></div></div>
+          <div class="table-wrap"><table><thead><tr><th>时间</th><th>方法</th><th>节点</th><th>事件</th></tr></thead><tbody>
+            <tr v-for="event in events" :key="event.id"><td class="mono">{{ event.occurred_at }}</td><td><b>{{ event.method }}</b></td><td class="mono">{{ event.host }}:{{ event.port }}</td><td><span class="pill" :class="event.type === 'online' ? 'online' : 'offline'">● {{ event.type === 'online' ? '上线' : '下线' }}</span></td></tr>
+            <tr v-if="!events.length"><td colspan="4" class="empty">{{ eventSource === 'not_configured' ? '未配置事件持久化' : '暂无节点事件' }}</td></tr>
           </tbody></table></div>
         </section>
         <footer>RPC 调用测试已接入真实服务；主题管理与调用分析将在后续阶段接入。</footer>

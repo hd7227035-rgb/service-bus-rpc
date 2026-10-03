@@ -27,6 +27,7 @@ public:
     virtual void recordCall(const std::string&, const std::string&, const Address&,
                             bool, double, const std::string&) {}
     virtual Json::Value callHistory(unsigned int) const { return Json::Value(Json::arrayValue); }
+    virtual Json::Value eventHistory(unsigned int) const { return Json::Value(Json::arrayValue); }
 };
 
 // 无外部依赖的测试替身；不跨进程持久化。

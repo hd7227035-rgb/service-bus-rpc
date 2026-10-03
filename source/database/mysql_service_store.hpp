@@ -167,6 +167,21 @@ public:
         mysql_free_result(res);
         return rows;
     }
+    Json::Value eventHistory(unsigned int limit) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        exec(("SELECT id,method_name,host_ip,host_port,event_type,occurred_at FROM provider_events ORDER BY id DESC LIMIT " + std::to_string(std::min(limit, 100u))).c_str());
+        MYSQL_RES* res = mysql_store_result(db_);
+        if (!res) throw std::runtime_error(mysql_error(db_));
+        Json::Value rows(Json::arrayValue); MYSQL_ROW row;
+        while ((row = mysql_fetch_row(res))) {
+            Json::Value item(Json::objectValue);
+            item["id"] = Json::UInt64(std::stoull(row[0])); item["method"] = row[1];
+            item["host"] = row[2]; item["port"] = std::stoi(row[3]); item["type"] = row[4];
+            item["occurred_at"] = row[5]; rows.append(item);
+        }
+        mysql_free_result(res); return rows;
+    }
+
 
 private:
     std::string quote(const std::string& value) const {

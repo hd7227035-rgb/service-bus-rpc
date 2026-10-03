@@ -31,6 +31,15 @@ int main() {
     Request methods{http::verb::get, "/api/methods", 11};
     Snapshot live = [] { return std::map<std::string, std::set<myrpc::Address>>{{"add", {{"127.0.0.1", 8083}}}}; };
     assert(handle(methods, store, live, "").body().find("integer") != std::string::npos);
+    Request events{http::verb::get, "/api/events", 11};
+    assert(handle(events, store, live, "").body().find("events") != std::string::npos);
+    HealthSnapshot health = [] {
+        return std::map<std::string, std::map<myrpc::Address, long long>>{
+            {"add", {{{"127.0.0.1", 8083}, 120}}}};
+    };
+    Request healthRequest{http::verb::get, "/api/health", 11};
+    assert(handle(healthRequest, store, live, "", health).body().find("last_seen_ms") != std::string::npos);
+
     // 三种适配路径均需在连接失败时完成，不能把错误响应悬挂在 Future/回调中。
     myrpc::Address missing{"127.0.0.1", 1};
     Json::Value args(Json::objectValue);

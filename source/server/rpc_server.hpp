@@ -51,6 +51,10 @@ namespace myrpc {
             std::map<std::string, std::set<Address>> liveSnapshot() const {
                 return _pd_manager->liveSnapshot();
             }
+            std::map<std::string, std::map<Address, long long>> healthSnapshot() {
+                return _pd_manager->healthSnapshot();
+            }
+
 
 
         private:

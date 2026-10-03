@@ -16,6 +16,10 @@ namespace http = beast::http;
 using Request = http::request<http::string_body>;
 using Response = http::response<http::string_body>;
 using Snapshot = std::function<std::map<std::string, std::set<Address>>() >;
+using HealthSnapshot = std::function<std::map<std::string, std::map<Address, long long>>() >;
+
+inline std::mutex route_mutex;
+inline std::map<std::string, size_t> route_index;
 inline std::string json(const Json::Value& value) {
     Json::StreamWriterBuilder writer; writer["indentation"] = "";
     return Json::writeString(writer, value);
@@ -31,7 +35,8 @@ inline Response reply(int code, std::string body, std::string type = "applicatio
     return res;
 }
 inline Response handle(const Request& req, const std::shared_ptr<database::ServiceStore>& store,
-                       const Snapshot& snapshot, const std::string& dist) {
+                       const Snapshot& snapshot, const std::string& dist,
+                       const HealthSnapshot& health = {}) {
     const std::string path(req.target());
     if (path == "/api/rpc/call") {
         if (req.method() != http::verb::post) {
@@ -59,17 +64,23 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         auto live = snapshot();
         auto found = live.find(method);
         if (found == live.end()) return reply(404, "{\"error\":\"service offline\"}");
-        auto local = std::find_if(found->second.begin(), found->second.end(),
-                                  [](const Address& host) { return host.first == "127.0.0.1"; });
-        if (local == found->second.end()) return reply(400, "{\"error\":\"local provider required\"}");
+        auto hosts = std::vector<Address>(found->second.begin(), found->second.end());
+        if (hosts.empty()) return reply(404, "{\"error\":\"service offline\"}");
+        Address local;
+        {
+            std::lock_guard<std::mutex> lock(route_mutex);
+            auto& index = route_index[method];
+            local = hosts[index++ % hosts.size()];
+        }
+        if (local.first != "127.0.0.1") return reply(400, "{\"error\":\"local provider required\"}");
         auto start = std::chrono::steady_clock::now();
         RpcResult outcome;
-        if (type == "sync") outcome = invokeLocal(*local, method, body["params"]);
-        else if (type == "future") outcome = invokeFuture(*local, method, body["params"]).get();
+        if (type == "sync") outcome = invokeLocal(local, method, body["params"]);
+        else if (type == "future") outcome = invokeFuture(local, method, body["params"]).get();
         else {
             auto completion = std::make_shared<std::promise<RpcResult>>();
             auto future = completion->get_future();
-            invokeCallback(*local, method, body["params"], [completion](RpcResult result) {
+            invokeCallback(local, method, body["params"], [completion](RpcResult result) {
                 completion->set_value(std::move(result));
             });
             outcome = future.get();
@@ -77,11 +88,14 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         double duration = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         Json::Value result(Json::objectValue);
         result["ok"] = outcome.status == 200;
+        result["host"] = local.first;
+        result["port"] = local.second;
         result["callType"] = type;
         result["duration_ms"] = duration;
+
         if (outcome.status == 200) result["result"] = outcome.value;
         else result["error"] = outcome.error;
-        try { if (store) store->recordCall(method, type, *local, outcome.status == 200, duration, outcome.error); }
+        try { if (store) store->recordCall(method, type, local, outcome.status == 200, duration, outcome.error); }
         catch (const std::exception&) { return reply(503, "{\"error\":\"history storage unavailable\"}"); }
         return reply(outcome.status, json(result));
     }
@@ -124,6 +138,23 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
             root["source"] = dynamic_cast<database::MemoryServiceStore*>(store.get()) ? "not_configured" : "service_store";
             return reply(200, json(root));
         }
+        if (path == "/api/health") {
+            Json::Value rows(Json::arrayValue), root(Json::objectValue);
+            if (health) for (const auto& [method, hosts] : health()) for (const auto& [host, age] : hosts) {
+                Json::Value item(Json::objectValue);
+                item["method"] = method; item["host"] = host.first; item["port"] = host.second;
+                item["last_seen_ms"] = Json::Int64(age); item["healthy"] = age < 90000;
+                rows.append(item);
+            }
+            root["providers"] = rows; root["timeout_seconds"] = 90;
+            return reply(200, json(root));
+        }
+        if (path == "/api/events") {
+            Json::Value root(Json::objectValue);
+            root["events"] = store ? store->eventHistory(50) : Json::Value(Json::arrayValue);
+            root["source"] = dynamic_cast<database::MemoryServiceStore*>(store.get()) ? "not_configured" : "service_store";
+            return reply(200, json(root));
+        }
     } catch (const std::exception&) { return reply(503, "{\"error\":\"storage_unavailable\"}"); }
     std::string filename, type;
     if (path == "/" || path == "/index.html") { filename = "index.html"; type = "text/html; charset=utf-8"; }
@@ -146,14 +177,14 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
     return reply(200, std::move(content), type);
 }
 inline void serve(int port, const std::shared_ptr<database::ServiceStore>& store,
-                  Snapshot snapshot, const std::string& dist) {
+                  Snapshot snapshot, const std::string& dist, HealthSnapshot health = {}) {
     using namespace boost::asio;
     io_context ioc;
     ip::tcp::acceptor acceptor(ioc, {ip::make_address("127.0.0.1"), static_cast<unsigned short>(port)});
     for (;;) {
         ip::tcp::socket socket(ioc);
         acceptor.accept(socket);
-        std::thread([socket = std::move(socket), store, snapshot, dist]() mutable {
+        std::thread([socket = std::move(socket), store, snapshot, dist, health]() mutable {
             try {
                 beast::tcp_stream stream(std::move(socket));
                 stream.expires_after(std::chrono::seconds(5));
@@ -161,7 +192,7 @@ inline void serve(int port, const std::shared_ptr<database::ServiceStore>& store
                 http::request_parser<http::string_body> parser;
                 parser.body_limit(4096);
                 http::read(stream, buffer, parser);
-                auto response = handle(parser.get(), store, snapshot, dist);
+                auto response = handle(parser.get(), store, snapshot, dist, health);
                 response.keep_alive(false);
                 http::write(stream, response);
             } catch (const std::exception&) {}

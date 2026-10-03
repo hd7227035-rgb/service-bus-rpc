@@ -119,6 +119,19 @@ namespace myrpc {
                 }
                 return result;
             }
+            std::map<std::string, std::map<Address, long long>> healthSnapshot() {
+                std::lock_guard<std::mutex> lock(_mutex);
+                const auto now = std::chrono::steady_clock::now();
+                std::map<std::string, std::map<Address, long long>> result;
+                for (const auto &entry : _method_providers) {
+                    for (const auto &provider : entry.second) {
+                        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - provider->last_seen).count();
+                        result[entry.first][provider->_host] = age;
+                    }
+                }
+                return result;
+            }
+
 
 
         private:
@@ -230,10 +243,16 @@ namespace myrpc {
             }
 
 
+            std::map<std::string, std::map<Address, long long>> healthSnapshot() {
+                std::lock_guard<std::recursive_mutex> lock(_operation_mutex);
+                return _providers->healthSnapshot();
+            }
+
             // 服务操作请求 注册与发现的回调处理——注册到Dispatcher事件分发器中
             void onServiceRequest(const BaseConnection::ptr &conn, ServiceRequest::ptr &svr_req){
-                std::lock_guard<std::recursive_mutex> lock(_operation_mutex);
                 ServiceOpType optype = svr_req->getServiceOpType();
+
+                std::lock_guard<std::recursive_mutex> lock(_operation_mutex);
                 // 1.服务注册——a.新增服务提供者 b.服务上线通知 c.发送响应
                 if (optype == ServiceOpType::SERVICE_REGISTRY){
                     auto host = svr_req->getHost();
