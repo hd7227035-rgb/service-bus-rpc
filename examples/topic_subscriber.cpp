@@ -1,17 +1,16 @@
 #include <boost/asio.hpp>
 // 订阅客户端：原有 MuduoClient/TopicManager 执行主题操作，Beast HTTP 仅供本机控制台代理调用。
-// /status 返回客户端名、主题 TCP 连接与已收消息数；进程内订阅/消息退出丢失。详见 CONSOLE_HANDOFF.md。
 #include <boost/beast.hpp>
 #include <jsoncpp/json/json.h>
-#include <iostream>
-#include <deque>
-#include <mutex>
 #include <atomic>
+#include <chrono>
+#include <deque>
+#include <iomanip>
+#include <iostream>
+#include <mutex>
+#include <sstream>
 #include <thread>
 #include <unordered_set>
-#include <chrono>
-#include <iomanip>
-#include <sstream>
 
 #include "../source/client/rpc_topic.hpp"
 #include "../source/common/net.hpp"
@@ -22,35 +21,58 @@ namespace beast = boost::beast;
 namespace http = beast::http;
 using tcp = boost::asio::ip::tcp;
 
+struct ReceivedMessage {
+    uint64_t id;
+    std::string topic;
+    std::string message;
+    std::string time;
+};
+
 std::mutex g_msg_mutex;
-std::deque<std::tuple<std::string, std::string, std::string>> g_messages; // topic, message, timestamp
+std::deque<ReceivedMessage> g_messages;
+std::atomic<uint64_t> g_next_msg_id{0};
 std::atomic<int> g_received_count{0};
 
 std::mutex g_subscriptions_mutex;
-std::unordered_set<std::string> g_subscriptions; // 当前订阅的主题列表
+std::unordered_set<std::string> g_subscriptions;
 
 std::string getCurrentTimestamp() {
     auto now = std::chrono::system_clock::now();
     auto time_t = std::chrono::system_clock::to_time_t(now);
+    std::tm tm_buf{};
+    localtime_r(&time_t, &tm_buf);
     std::stringstream ss;
-    ss << std::put_time(std::localtime(&time_t), "%Y-%m-%d %H:%M:%S");
+    ss << std::put_time(&tm_buf, "%Y-%m-%d %H:%M:%S");
     return ss.str();
+}
+
+std::string toJson(const Json::Value& value) {
+    Json::StreamWriterBuilder writer;
+    writer["indentation"] = "";
+    return Json::writeString(writer, value);
+}
+
+bool parseJson(const std::string& raw, Json::Value& out) {
+    Json::CharReaderBuilder reader;
+    std::istringstream input(raw);
+    std::string errors;
+    return Json::parseFromStream(reader, input, &out, &errors) && out.isObject();
 }
 
 class ControlServer {
 public:
     ControlServer(myrpc::client::TopicManager::ptr topic_mgr,
                   myrpc::BaseClient::ptr client, int port, std::string name)
-        : topic_mgr_(topic_mgr), client_(client), port_(port), name_(std::move(name)) {}
+        : topic_mgr_(std::move(topic_mgr)), client_(std::move(client)),
+          port_(port), name_(std::move(name)) {}
 
     void run() {
         boost::asio::io_context ioc;
-        tcp::acceptor acceptor{ioc, {boost::asio::ip::make_address("127.0.0.1"), static_cast<unsigned short>(port_)}};
-
+        tcp::acceptor acceptor{ioc, {boost::asio::ip::make_address("127.0.0.1"),
+                                     static_cast<unsigned short>(port_)}};
         for (;;) {
             tcp::socket socket{ioc};
             acceptor.accept(socket);
-
             std::thread([this, socket = std::move(socket)]() mutable {
                 handleRequest(std::move(socket));
             }).detach();
@@ -61,17 +83,22 @@ private:
     void handleRequest(tcp::socket socket) {
         try {
             beast::tcp_stream stream(std::move(socket));
+            stream.expires_after(std::chrono::seconds(5));
             beast::flat_buffer buffer;
-            http::request<http::string_body> req;
-            http::read(stream, buffer, req);
+            http::request_parser<http::string_body> parser;
+            parser.body_limit(8192);
+            http::read(stream, buffer, parser);
+            const auto& req = parser.get();
 
             http::response<http::string_body> res{http::status::ok, req.version()};
             res.set(http::field::server, "TopicSubscriber");
-            res.set(http::field::content_type, "application/json");
+            res.set(http::field::content_type, "application/json; charset=utf-8");
             res.keep_alive(false);
             std::string path(req.target());
+
             if (req.method() == http::verb::post &&
-                (req[http::field::content_type] != "application/json" || req["X-Service-Bus-Console"] != "1" || req.body().size() > 4096)) {
+                (req[http::field::content_type] != "application/json" ||
+                 req["X-Service-Bus-Console"] != "1" || req.body().size() > 4096)) {
                 res.result(http::status::forbidden);
                 res.body() = "{\"error\":\"invalid request\"}";
                 res.prepare_payload();
@@ -81,138 +108,134 @@ private:
 
             if (path == "/subscribe" && req.method() == http::verb::post) {
                 Json::Value body;
-                Json::Reader reader;
-                reader.parse(req.body(), body);
-                std::string topic = body["topic"].asString();
-
-                // 使用 client_->connection() 获取 BaseConnection
-                auto conn = client_->connection();
-                bool success = topic_mgr_->topicSubscribe(conn, topic,
-                    [topic](const std::string&, const std::string& msg) {
-                        std::lock_guard<std::mutex> lock(g_msg_mutex);
-                        g_messages.push_front({topic, msg, getCurrentTimestamp()});
-                        if (g_messages.size() > 200) g_messages.pop_back();
-                        g_received_count++;
-                        std::cout << "[" << topic << "] 收到消息: " << msg << std::endl;
-                    });
-
-                if (success) {
-                    std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
-                    g_subscriptions.insert(topic);
+                if (!parseJson(req.body(), body) || !body["topic"].isString()) {
+                    res.result(http::status::bad_request);
+                    res.body() = "{\"success\":false,\"error\":\"invalid body\"}";
+                } else {
+                    std::string topic = body["topic"].asString();
+                    auto conn = client_->connection();
+                    bool success = conn && topic_mgr_->topicSubscribe(conn, topic,
+                        [topic](const std::string&, const std::string& msg) {
+                            std::lock_guard<std::mutex> lock(g_msg_mutex);
+                            g_messages.push_front({++g_next_msg_id, topic, msg, getCurrentTimestamp()});
+                            if (g_messages.size() > 200) g_messages.pop_back();
+                            g_received_count++;
+                        });
+                    if (success) {
+                        std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
+                        g_subscriptions.insert(topic);
+                    }
+                    Json::Value result(Json::objectValue);
+                    result["success"] = success;
+                    result["topic"] = topic;
+                    if (!success) result["error"] = "订阅失败：主题不存在或连接已断开";
+                    res.body() = toJson(result);
                 }
-
-                Json::Value result;
-                result["success"] = success;
-                result["topic"] = topic;
-                Json::FastWriter writer;
-                res.body() = writer.write(result);
-            }
-            else if (path == "/unsubscribe" && req.method() == http::verb::post) {
+            } else if (path == "/unsubscribe" && req.method() == http::verb::post) {
                 Json::Value body;
-                Json::Reader reader;
-                reader.parse(req.body(), body);
-                std::string topic = body["topic"].asString();
-
-                auto conn = client_->connection();
-                topic_mgr_->topicCancel(conn, topic);
-
-                {
-                    std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
-                    g_subscriptions.erase(topic);
+                if (!parseJson(req.body(), body) || !body["topic"].isString()) {
+                    res.result(http::status::bad_request);
+                    res.body() = "{\"success\":false,\"error\":\"invalid body\"}";
+                } else {
+                    std::string topic = body["topic"].asString();
+                    auto conn = client_->connection();
+                    bool ok = conn && topic_mgr_->topicCancel(conn, topic);
+                    {
+                        std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
+                        g_subscriptions.erase(topic);
+                    }
+                    Json::Value result(Json::objectValue);
+                    result["success"] = ok;
+                    result["topic"] = topic;
+                    if (!ok) result["error"] = "取消订阅失败或连接已断开";
+                    res.body() = toJson(result);
                 }
-
-                Json::Value result;
-                result["success"] = true;
-                result["topic"] = topic;
-                Json::FastWriter writer;
-                res.body() = writer.write(result);
-            }
-            else if (path == "/messages") {
+            } else if (path == "/clear-messages" && req.method() == http::verb::post) {
+                {
+                    std::lock_guard<std::mutex> lock(g_msg_mutex);
+                    g_messages.clear();
+                }
+                res.body() = "{\"success\":true}";
+            } else if (path == "/messages" && req.method() == http::verb::get) {
                 Json::Value result(Json::arrayValue);
                 std::lock_guard<std::mutex> lock(g_msg_mutex);
                 for (const auto& msg : g_messages) {
-                    Json::Value item;
-                    item["topic"] = std::get<0>(msg);
-                    item["message"] = std::get<1>(msg);
-                    item["time"] = std::get<2>(msg);
+                    Json::Value item(Json::objectValue);
+                    item["id"] = Json::UInt64(msg.id);
+                    item["topic"] = msg.topic;
+                    item["message"] = msg.message;
+                    item["time"] = msg.time;
                     result.append(item);
                 }
-                Json::FastWriter writer;
-                res.body() = writer.write(result);
-            }
-            else if (path == "/status") {
-                Json::Value result;
+                res.body() = toJson(result);
+            } else if (path == "/status" && req.method() == http::verb::get) {
+                Json::Value result(Json::objectValue);
                 result["connected"] = client_->connected();
                 result["received"] = g_received_count.load();
                 result["name"] = name_;
-                Json::FastWriter writer;
-                res.body() = writer.write(result);
-            }
-            else if (path == "/subscriptions") {
-                // 获取当前订阅的主题列表
+                res.body() = toJson(result);
+            } else if (path == "/subscriptions" && req.method() == http::verb::get) {
                 Json::Value result(Json::arrayValue);
                 std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
-                for (const auto& topic : g_subscriptions) {
-                    result.append(topic);
+                for (const auto& topic : g_subscriptions) result.append(topic);
+                res.body() = toJson(result);
+            } else if (path == "/create-topic" && req.method() == http::verb::post) {
+                Json::Value body;
+                if (!parseJson(req.body(), body) || !body["topic"].isString()) {
+                    res.result(http::status::bad_request);
+                    res.body() = "{\"success\":false,\"error\":\"invalid body\"}";
+                } else {
+                    std::string topic = body["topic"].asString();
+                    auto conn = client_->connection();
+                    bool success = conn && topic_mgr_->topicCreate(conn, topic);
+                    Json::Value result(Json::objectValue);
+                    result["success"] = success;
+                    result["topic"] = topic;
+                    if (!success) result["error"] = "创建主题失败";
+                    res.body() = toJson(result);
                 }
-                Json::FastWriter writer;
-                res.body() = writer.write(result);
-            }
-            else if (path == "/create-topic" && req.method() == http::verb::post) {
+            } else if (path == "/publish" && req.method() == http::verb::post) {
                 Json::Value body;
-                Json::Reader reader;
-                reader.parse(req.body(), body);
-                std::string topic = body["topic"].asString();
-
-                auto conn = client_->connection();
-                bool success = topic_mgr_->topicCreate(conn, topic);
-
-                Json::Value result;
-                result["success"] = success;
-                result["topic"] = topic;
-                Json::FastWriter writer;
-                res.body() = writer.write(result);
-            }
-            else if (path == "/publish" && req.method() == http::verb::post) {
+                if (!parseJson(req.body(), body) || !body["topic"].isString() || !body["message"].isString()) {
+                    res.result(http::status::bad_request);
+                    res.body() = "{\"success\":false,\"error\":\"invalid body\"}";
+                } else {
+                    std::string topic = body["topic"].asString();
+                    std::string message = body["message"].asString();
+                    auto conn = client_->connection();
+                    bool success = conn && topic_mgr_->topicPublish(conn, topic, message);
+                    Json::Value result(Json::objectValue);
+                    result["success"] = success;
+                    result["topic"] = topic;
+                    if (!success) result["error"] = "发布消息失败：主题不存在或连接断开";
+                    res.body() = toJson(result);
+                }
+            } else if (path == "/delete-topic" && req.method() == http::verb::post) {
                 Json::Value body;
-                Json::Reader reader;
-                reader.parse(req.body(), body);
-                std::string topic = body["topic"].asString();
-                std::string message = body["message"].asString();
-
-                auto conn = client_->connection();
-                bool success = topic_mgr_->topicPublish(conn, topic, message);
-
-                Json::Value result;
-                result["success"] = success;
-                result["topic"] = topic;
-                Json::FastWriter writer;
-                res.body() = writer.write(result);
-            }
-            else if (path == "/delete-topic" && req.method() == http::verb::post) {
-                Json::Value body;
-                Json::Reader reader;
-                reader.parse(req.body(), body);
-                std::string topic = body["topic"].asString();
-
-                auto conn = client_->connection();
-                bool success = topic_mgr_->topicRemove(conn, topic);
-
-                Json::Value result;
-                result["success"] = success;
-                result["topic"] = topic;
-                Json::FastWriter writer;
-                res.body() = writer.write(result);
-            }
-            else {
+                if (!parseJson(req.body(), body) || !body["topic"].isString()) {
+                    res.result(http::status::bad_request);
+                    res.body() = "{\"success\":false,\"error\":\"invalid body\"}";
+                } else {
+                    std::string topic = body["topic"].asString();
+                    auto conn = client_->connection();
+                    bool success = conn && topic_mgr_->topicRemove(conn, topic);
+                    if (success) {
+                        std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
+                        g_subscriptions.erase(topic);
+                    }
+                    Json::Value result(Json::objectValue);
+                    result["success"] = success;
+                    result["topic"] = topic;
+                    if (!success) result["error"] = "删除主题失败";
+                    res.body() = toJson(result);
+                }
+            } else {
                 res.result(http::status::not_found);
                 res.body() = "{\"error\":\"Not found\"}";
             }
-
             res.prepare_payload();
             http::write(stream, res);
-        } catch (const std::exception& e) {
-            std::cerr << "控制请求处理失败: " << e.what() << std::endl;
+        } catch (const std::exception&) {
         }
     }
 
@@ -247,47 +270,32 @@ int main(int argc, char* argv[]) {
 
     myrpc::initLoggers();
 
-    // 创建 Requestor 和 TopicManager
     auto requestor = std::make_shared<myrpc::client::Requestor>();
     auto topic_mgr = std::make_shared<myrpc::client::TopicManager>(requestor);
-
-    // 创建 Dispatcher 用于消息分发
     auto dispatcher = std::make_shared<myrpc::Dispatcher>();
 
-    // 注册响应处理
     auto rsp_cb = std::bind(&myrpc::client::Requestor::onResponse, requestor.get(),
                             std::placeholders::_1, std::placeholders::_2);
     dispatcher->registerHandler<myrpc::BaseMessage>(myrpc::MsgType::RSP_TOPIC, rsp_cb);
 
-    // 注册主题发布处理
     auto pub_cb = std::bind(&myrpc::client::TopicManager::onPublish, topic_mgr.get(),
                             std::placeholders::_1, std::placeholders::_2);
     dispatcher->registerHandler<myrpc::TopicRequest>(myrpc::MsgType::REQ_TOPIC, pub_cb);
 
-    // 使用原有的 MuduoClient 创建连接
     auto client = myrpc::ClientFactory::create<myrpc::MuduoClient>("127.0.0.1", topic_port);
-
-    // 设置消息回调
     auto msg_cb = std::bind(&myrpc::Dispatcher::onMessage, dispatcher.get(),
                            std::placeholders::_1, std::placeholders::_2);
     client->setMessageCallBack(msg_cb);
-
-    // 原有 MuduoClient::connect() 在收到连接回调前会阻塞；不要 detach 后
-    // 在 500ms 后销毁 client，否则重试线程仍可能访问已析构的对象。
     client->connect();
     if (!client->connected()) {
         std::cerr << "无法连接到主题服务 127.0.0.1:" << topic_port << "\n";
         return 1;
     }
 
-    std::cout << "订阅客户端 [" << name << "] 已启动\n";
-    std::cout << "主题服务: 127.0.0.1:" << topic_port << "\n";
-    std::cout << "控制端口: " << control_port << "\n";
-    std::cout << "等待控制台指令...\n";
+    std::cout << "订阅客户端 [" << name << "] 已启动 (主题服务 127.0.0.1:" << topic_port
+              << ", 控制端口 " << control_port << ")" << std::endl;
 
-    // 启动控制服务器
     ControlServer server(topic_mgr, client, control_port, name);
     server.run();
-
     return 0;
 }

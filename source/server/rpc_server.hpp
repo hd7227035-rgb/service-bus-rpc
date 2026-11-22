@@ -1,6 +1,6 @@
 #pragma once
 // 服务端组合层：RegisterServer/RpcServer/TopicServer 接入 MuduoServer 与 Dispatcher。
-// 注册中心定期剔除超时节点；主题服务进程内状态与持久化记录不同，见 CONSOLE_HANDOFF.md §6–7。
+// 注册中心定期剔除超时节点；主题服务进程内状态与持久化记录不同，见 GRADUATION_DEFENSE_GUIDE.md §6–7。
 
 #include "../common/dispatcher.hpp"
 #include "../client/rpc_client.hpp"
@@ -172,6 +172,18 @@ namespace myrpc {
             void start(){
                 server_logger->INFO("发布订阅中心启动: %s:%d", _addr.first.c_str(), _addr.second);
                 _server->start();
+            }
+            std::vector<TopicLiveInfo> liveSnapshot() {
+                return _topic_manager->liveSnapshot();
+            }
+            std::vector<TopicEventInfo> recentEvents(size_t limit = 100) {
+                return _topic_manager->recentEvents(limit);
+            }
+            std::vector<TopicMessageInfo> recentMessages(const std::string &topic = "", size_t limit = 100) {
+                return _topic_manager->recentMessages(topic, limit);
+            }
+            size_t connectedSubscribers() {
+                return _topic_manager->connectedSubscribers();
             }
 
         private:

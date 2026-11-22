@@ -12,6 +12,7 @@ namespace myrpc{
             using ptr = std::shared_ptr<RpcCaller>;
             using JsonRspFuture = std::future<Json::Value>;
             using JsonRspCallBack = std::function<void(const Json::Value &)>;
+            using JsonStatusCallBack = std::function<void(bool, const Json::Value &)>;
             RpcCaller(const Requestor::ptr &requestor)
                 : _requestor(requestor)
             {}
@@ -87,6 +88,30 @@ namespace myrpc{
                 bool ret = _requestor->send(conn, std::dynamic_pointer_cast<BaseMessage>(req_msg), cb);
                 if (ret == false){
                     client_logger->ERROR("发送回调 RPC 请求失败!");
+                    return false;
+                }
+                return true;
+            }
+
+            // 带成功状态通知的异步回调调用（供 RpcClient 统一采集延迟与成功/失败反馈）
+            bool callWithStatus(const BaseConnection::ptr &conn, const std::string &method,
+                const Json::Value &params, const JsonStatusCallBack &user_cb){
+                auto req_msg = MessageFactory::create<RpcRequest>();
+                req_msg->setMethod(method);
+                req_msg->setMsgId(UuId::uuId());
+                req_msg->setMsgType(MsgType::REQ_RPC);
+                req_msg->setParameters(params);
+                Requestor::ReqCallBack cb = [user_cb](const BaseMessage::ptr &msg){
+                    auto rsp_msg = std::dynamic_pointer_cast<RpcResponse>(msg);
+                    if (rsp_msg.get() == nullptr || rsp_msg->getRCode() != RCode::RCODE_OK){
+                        user_cb(false, Json::Value());
+                        return;
+                    }
+                    user_cb(true, rsp_msg->getResult());
+                };
+                bool ret = _requestor->send(conn, std::dynamic_pointer_cast<BaseMessage>(req_msg), cb);
+                if (ret == false){
+                    client_logger->ERROR("发送状态回调 RPC 请求失败!");
                     return false;
                 }
                 return true;

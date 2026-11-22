@@ -1,13 +1,41 @@
 #pragma once
 // 原有主题 TCP 协议的服务端管理器：维护进程内主题、订阅连接并推送消息。
-// 存储接口记录主题活动，但不能替代进程内状态恢复；详见 CONSOLE_HANDOFF.md §5–7。
+// 存储接口记录主题活动，但不能替代进程内状态恢复；详见 GRADUATION_DEFENSE_GUIDE.md §5–7。
 
 #include "../common/net.hpp"
 #include "../common/message.hpp"
+#include "../database/service_store.hpp"
+#include <chrono>
+#include <deque>
+#include <iomanip>
+#include <sstream>
 #include <unordered_set>
 
 namespace myrpc {
     namespace server {
+        struct TopicLiveInfo {
+            std::string topic;
+            size_t subscribers = 0;
+            uint64_t messages = 0;
+            std::string last_published;
+        };
+
+        struct TopicEventInfo {
+            uint64_t id = 0;
+            std::string topic;
+            std::string type;
+            std::string data;
+            std::string created_at;
+        };
+
+        struct TopicMessageInfo {
+            uint64_t id = 0;
+            std::string topic;
+            std::string message;
+            std::string publisher;
+            std::string published_at;
+        };
+
         // 服务端的主题管理
         class TopicManager {
         public:
@@ -48,9 +76,19 @@ namespace myrpc {
                     std::unique_lock<std::mutex> lock(_mutex);
                     _subscriber_obj.erase(subscriber);
                 }
-                // 主题发布订阅消息
-                void pushMessage(const BaseMessage::ptr &msg){
+                size_t subscriberCount(){
                     std::unique_lock<std::mutex> lock(_mutex);
+                    return _subscriber_obj.size();
+                }
+                std::unordered_set<Subscriber::ptr> snapshotSubscribers(){
+                    std::unique_lock<std::mutex> lock(_mutex);
+                    return _subscriber_obj;
+                }
+                // 主题发布订阅消息
+                void pushMessage(const BaseMessage::ptr &msg, const std::string &now_str = ""){
+                    std::unique_lock<std::mutex> lock(_mutex);
+                    ++_message_count;
+                    if (!now_str.empty()) _last_published = now_str;
                     for(auto &subscriber_conn : _subscriber_obj){
                         subscriber_conn->_conn->send(msg);
                     }
@@ -58,6 +96,8 @@ namespace myrpc {
 
                 std::mutex _mutex;
                 std::string _topic_name;                                      // 主题名称
+                uint64_t _message_count = 0;
+                std::string _last_published;
                 std::unordered_set<Subscriber::ptr> _subscriber_obj;        // 订阅该主题的所有订阅者对象
             };
 
@@ -126,27 +166,118 @@ namespace myrpc {
                 for(auto &topic : topics){
                     topic->removeSubscriber(subscribe);
                 }
+                if (subscribe) {
+                    for (const auto &topic_name : subscribe->_topic_names) {
+                        appendEvent(topic_name, "unsubscribed", subscriberId(conn));
+                    }
+                }
+            }
+
+            std::vector<TopicLiveInfo> liveSnapshot() {
+                std::vector<std::pair<std::string, Topic::ptr>> copy;
+                {
+                    std::unique_lock<std::mutex> lock(_mutex);
+                    for (const auto &entry : _topics) copy.emplace_back(entry.first, entry.second);
+                }
+                std::vector<TopicLiveInfo> result;
+                result.reserve(copy.size());
+                for (const auto &entry : copy) {
+                    TopicLiveInfo info;
+                    info.topic = entry.first;
+                    info.subscribers = entry.second->subscriberCount();
+                    {
+                        std::unique_lock<std::mutex> tlock(entry.second->_mutex);
+                        info.messages = entry.second->_message_count;
+                        info.last_published = entry.second->_last_published;
+                    }
+                    result.push_back(std::move(info));
+                }
+                return result;
+            }
+
+            std::vector<TopicEventInfo> recentEvents(size_t limit = 100) {
+                std::unique_lock<std::mutex> lock(_history_mutex);
+                std::vector<TopicEventInfo> result;
+                size_t count = std::min(limit, _recent_events.size());
+                result.reserve(count);
+                for (size_t i = 0; i < count; ++i) result.push_back(_recent_events[i]);
+                return result;
+            }
+
+            std::vector<TopicMessageInfo> recentMessages(const std::string &topic_name = "", size_t limit = 100) {
+                std::unique_lock<std::mutex> lock(_history_mutex);
+                std::vector<TopicMessageInfo> result;
+                for (const auto &item : _recent_messages) {
+                    if (!topic_name.empty() && item.topic != topic_name) continue;
+                    result.push_back(item);
+                    if (result.size() >= limit) break;
+                }
+                return result;
+            }
+
+            size_t connectedSubscribers() {
+                std::unique_lock<std::mutex> lock(_mutex);
+                return _subscribers.size();
             }
 
         private:
+            static std::string nowTimestamp() {
+                auto now = std::chrono::system_clock::now();
+                auto tt = std::chrono::system_clock::to_time_t(now);
+                std::tm tm_buf{};
+                localtime_r(&tt, &tm_buf);
+                std::ostringstream ss;
+                ss << std::put_time(&tm_buf, "%Y-%m-%d %H:%M:%S");
+                return ss.str();
+            }
+            void appendEvent(const std::string &topic, const std::string &type, const std::string &data = "") {
+                std::unique_lock<std::mutex> lock(_history_mutex);
+                TopicEventInfo ev;
+                ev.id = ++_next_event_id;
+                ev.topic = topic;
+                ev.type = type;
+                ev.data = data;
+                ev.created_at = nowTimestamp();
+                _recent_events.push_front(std::move(ev));
+                if (_recent_events.size() > 200) _recent_events.pop_back();
+            }
+            void appendMessage(const std::string &topic, const std::string &message, const std::string &publisher, const std::string &ts) {
+                std::unique_lock<std::mutex> lock(_history_mutex);
+                TopicMessageInfo msg;
+                msg.id = ++_next_msg_id;
+                msg.topic = topic;
+                msg.message = message;
+                msg.publisher = publisher;
+                msg.published_at = ts;
+                _recent_messages.push_front(std::move(msg));
+                if (_recent_messages.size() > 200) _recent_messages.pop_back();
+            }
             // 同一连接在订阅和取消订阅时使用同一标识；不同客户端不共用数据库计数。
             static std::string subscriberId(const BaseConnection::ptr &conn) {
                 return "connection-" + std::to_string(reinterpret_cast<std::uintptr_t>(conn.get()));
             }
             // 主题创建
             void topicCreate(const BaseConnection::ptr &conn, const TopicRequest::ptr &top_req){
-                std::unique_lock<std::mutex> lock(_mutex);
                 std::string topic_name = top_req->getTopicKey();
-                server_logger->DEBUG("创建主题: '%s'", topic_name.c_str());
-                auto topic = std::make_shared<Topic>(topic_name);
-                _topics.insert(std::make_pair(topic_name, topic));
-                if (_store) _store->createTopic(topic_name);
+                bool created = false;
+                {
+                    std::unique_lock<std::mutex> lock(_mutex);
+                    if (_topics.find(topic_name) == _topics.end()) {
+                        server_logger->DEBUG("创建主题: '%s'", topic_name.c_str());
+                        auto topic = std::make_shared<Topic>(topic_name);
+                        _topics.insert(std::make_pair(topic_name, topic));
+                        created = true;
+                    }
+                }
+                if (created) {
+                    if (_store) _store->createTopic(topic_name);
+                    appendEvent(topic_name, "created");
+                }
             }
             // 主题删除
             void topicRemove(const BaseConnection::ptr &conn, const TopicRequest::ptr &top_req){
                 // 1.根据主题先找到主题对象 然后获取该主题所有关联的订阅者连接
-                //   根据连接找到所有的订阅者对象
-                std::string topic_name=top_req->getTopicKey();
+                std::string topic_name = top_req->getTopicKey();
                 Topic::ptr topic;
                 std::unordered_set<Subscriber::ptr> subscribers;
                 {
@@ -157,10 +288,11 @@ namespace myrpc {
                         return;
                     }
                     topic = it_top->second;
-                    subscribers = topic->_subscriber_obj;
+                    subscribers = topic->snapshotSubscribers();
                     _topics.erase(it_top);
-                    if (_store) _store->removeTopic(topic_name);
                 }
+                if (_store) _store->removeTopic(topic_name);
+                appendEvent(topic_name, "deleted");
                 // 2.依次遍历获取到的订阅者对象 删除主题
                 for (auto &subscriber : subscribers){
                     subscriber->removeTopic(topic_name);
@@ -169,8 +301,7 @@ namespace myrpc {
             // 主题订阅
             bool topicSubscrible(const BaseConnection::ptr &conn, const TopicRequest::ptr &top_req){
                 // 1.根据订阅的主题先找到主题对象 以及订阅者对象
-                //   如果没有找到主题对象——报错 如果没有找到订阅者对象——创建一个新的订阅者
-                std::string topic_name=top_req->getTopicKey();
+                std::string topic_name = top_req->getTopicKey();
                 Topic::ptr topic;
                 Subscriber::ptr subscriber;
                 {
@@ -194,12 +325,13 @@ namespace myrpc {
                 topic->addSubscriber(subscriber);
                 subscriber->addTopic(topic_name);
                 if (_store) _store->recordSubscription(topic_name, subscriberId(conn), true);
+                appendEvent(topic_name, "subscribed", subscriberId(conn));
                 return true;
             }
             // 主题取消订阅
             void topicCancel(const BaseConnection::ptr &conn, const TopicRequest::ptr &top_req){
                 // 1.根据订阅的主题找到主题对象 以及订阅者对象
-                std::string topic_name=top_req->getTopicKey();
+                std::string topic_name = top_req->getTopicKey();
                 Topic::ptr topic;
                 Subscriber::ptr subscriber;
                 {
@@ -214,12 +346,13 @@ namespace myrpc {
                     }
                 }
                 // 从主题对象中删除订阅者关联的连接 从订阅者对象中删除所订阅的主题名称
-                if(topic){
+                if (topic && subscriber){
                     topic->removeSubscriber(subscriber);
                 }
-                if(subscriber){
+                if (subscriber){
                     subscriber->removeTopic(topic_name);
                     if (_store) _store->recordSubscription(topic_name, subscriberId(conn), false);
+                    appendEvent(topic_name, "unsubscribed", subscriberId(conn));
                 }
             }
             // 主题发布
@@ -235,8 +368,11 @@ namespace myrpc {
                     }
                     topic = topic_it->second;
                 }
-                topic->pushMessage(top_req);
+                const std::string ts = nowTimestamp();
+                topic->pushMessage(top_req, ts);
                 if (_store) _store->recordTopicMessage(topic_name, top_req->getTopicMsg(), "publisher");
+                appendMessage(topic_name, top_req->getTopicMsg(), "publisher", ts);
+                appendEvent(topic_name, "published", top_req->getTopicMsg().substr(0, 64));
                 return true;
             }
 
@@ -262,6 +398,11 @@ namespace myrpc {
             std::unordered_map<std::string, Topic::ptr> _topics;                     // 主题对象的集合
             std::unordered_map<BaseConnection::ptr, Subscriber::ptr> _subscribers;   // 订阅者对象的集合
             std::shared_ptr<database::ServiceStore> _store;                          // 持久化存储
+            std::mutex _history_mutex;
+            std::deque<TopicEventInfo> _recent_events;
+            std::deque<TopicMessageInfo> _recent_messages;
+            uint64_t _next_event_id = 0;
+            uint64_t _next_msg_id = 0;
         };
     }
 }

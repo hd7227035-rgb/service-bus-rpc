@@ -1,6 +1,6 @@
 #pragma once
 // ProviderManager/PDManager 管理当前进程活连接、注册发现与上线/下线通知。
-// HealthMap 记录最近心跳与超时/离线状态；数据库历史不等于在线发现，见 CONSOLE_HANDOFF.md §6–7。
+// HealthMap 记录最近心跳与超时/离线状态；数据库历史不等于在线发现，见 GRADUATION_DEFENSE_GUIDE.md §6–7。
 
 #include "rpc_router.hpp"
 #include "../database/service_store.hpp"

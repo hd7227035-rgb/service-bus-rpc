@@ -1,6 +1,6 @@
 #pragma once
 // 仅代理本机白名单控制端口，默认 19001–19003；如改客户端端口，启动注册中心前设置
-// SERVICE_BUS_TOPIC_CLIENT_PORTS。这里是端口探测，不是客户端主动注册；见 CONSOLE_HANDOFF.md。
+// SERVICE_BUS_TOPIC_CLIENT_PORTS。这里是端口探测，不是客户端主动注册；见 GRADUATION_DEFENSE_GUIDE.md。
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
 #include <jsoncpp/json/json.h>
@@ -18,7 +18,7 @@ using tcp = boost::asio::ip::tcp;
 inline std::set<int> ports() {
     std::set<int> result;
     const char* setting = std::getenv("SERVICE_BUS_TOPIC_CLIENT_PORTS");
-    std::istringstream input(setting ? setting : "19001,19002,19003");
+    std::istringstream input(setting ? setting : "19001,19002,19003,19004,19005");
     std::string part;
     while (std::getline(input, part, ',') && result.size() < 64) {
         try {
@@ -28,6 +28,14 @@ inline std::set<int> ports() {
         } catch (...) {}
     }
     return result;
+}
+inline int topicServerPort() {
+    const char* setting = std::getenv("SERVICE_BUS_TOPIC_SERVER_HTTP_PORT");
+    if (!setting) return 18087;
+    try {
+        int port = std::stoi(setting);
+        return (port > 0 && port < 65536) ? port : 18087;
+    } catch (...) { return 18087; }
 }
 inline bool allowed(int port) { return ports().count(port) != 0; }
 inline bool request(int port, const std::string& path, const std::string& body,

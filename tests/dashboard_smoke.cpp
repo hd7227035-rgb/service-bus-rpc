@@ -4,6 +4,7 @@
 #include <cassert>
 #include <chrono>
 #include <iostream>
+#include <thread>
 
 int main() {
     using namespace myrpc::dashboard;
@@ -73,4 +74,34 @@ int main() {
     post.body() = R"({"method":"add","params":{},"callType":"sync","count":101})";
     assert(handle(post, store, live, "", {}, fake).result_int() == 400);
 
+    // 验证自适应选路五项反馈指标与异常节点隔离/限频探测恢复
+    myrpc::client::MethodHost adaptive({{"127.0.0.1", 9101}, {"127.0.0.1", 9102}});
+    myrpc::Address fast{"127.0.0.1", 9101}, bad{"127.0.0.1", 9102};
+    adaptive.recordFeedback(fast, 1.0, true, false);
+    adaptive.recordFeedback(bad, 20.0, false, false);
+    adaptive.recordFeedback(bad, 20.0, false, false);
+    adaptive.recordFeedback(bad, 20.0, false, false);
+    auto fb = adaptive.feedbackSnapshot();
+    assert(fb.size() == 2);
+    for (const auto& item : fb) {
+        if (item.host == bad) {
+            assert(item.consecutive_failures == 3);
+            assert(item.failure_rate == 1.0);
+            assert(item.state == myrpc::client::NodeHealthState::CoolingDown);
+        }
+    }
+    // 冷却期内应完全避开异常节点，全部选到健康节点
+    for (int i = 0; i < 20; ++i) {
+        assert(adaptive.chooseHost(myrpc::client::RoutingStrategy::Adaptive) == fast);
+    }
+
+    // 验证新增只读 API (/api/overview, /api/benchmark/history, /api/routing/feedback)
+    Request overview{http::verb::get, "/api/overview", 11};
+    auto ov_res = handle(overview, store, live, "");
+    assert(ov_res.result_int() == 200 && ov_res.body().find("\"method_count\":1") != std::string::npos);
+
+    Request bench_hist{http::verb::get, "/api/benchmark/history", 11};
+    assert(handle(bench_hist, store, live, "").result_int() == 200);
+
+    std::cout << "adaptive routing & extended dashboard smoke passed\n";
 }

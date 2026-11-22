@@ -61,6 +61,10 @@ namespace myrpc {
             bool commonRequest(const BaseConnection::ptr &conn, const std::string &topic_name,
                                TopicOpType optype, const std::string &msg = "")
             {
+                if (!conn) {
+                    client_logger->ERROR("主题 '%s' 操作失败: 连接未建立!", topic_name.c_str());
+                    return false;
+                }
                 auto top_req = MessageFactory::create<TopicRequest>();
                 top_req->setMsgId(UuId::uuId());
                 top_req->setMsgType(MsgType::REQ_TOPIC);

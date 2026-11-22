@@ -1,7 +1,7 @@
 #pragma once
 // ServiceStore 抽象 RPC 注册历史/元数据与主题记录；MemoryServiceStore 不跨进程持久化，
 // 其主题方法沿用接口默认行为（不保存主题列表/事件）。在线发现仍以 ProviderManager 活连接为准。
-// 当前两个进程的存储边界与限制见 CONSOLE_HANDOFF.md §3、§6–7。
+// 当前两个进程的存储边界与限制见 GRADUATION_DEFENSE_GUIDE.md §3、§6–7。
 
 #include "../common/message.hpp"
 #include <chrono>
@@ -42,6 +42,12 @@ public:
     virtual Json::Value topicSnapshot() const { return Json::Value(Json::arrayValue); }
     virtual Json::Value topicMessages(const std::string&, unsigned int) const { return Json::Value(Json::arrayValue); }
     virtual Json::Value topicEvents(unsigned int) const { return Json::Value(Json::arrayValue); }
+
+    // 高并发压测与自适应选路快照接口
+    virtual bool recordBenchmark(const Json::Value&) { return true; }
+    virtual Json::Value benchmarkHistory(unsigned int) const { return Json::Value(Json::arrayValue); }
+    virtual bool recordRoutingFeedback(const std::string&, const Address&, double, double,
+                                       uint32_t, uint32_t, const std::string&, uint64_t, int64_t) { return true; }
 };
 
 // 无外部依赖的测试替身；不跨进程持久化。
@@ -65,6 +71,20 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return records_;
     }
+    bool recordBenchmark(const Json::Value& report) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        Json::Value entry = report;
+        entry["id"] = Json::UInt64(++next_bench_id_);
+        benchmarks_.insert(benchmarks_.begin(), entry);
+        if (benchmarks_.size() > 50) benchmarks_.pop_back();
+        return true;
+    }
+    Json::Value benchmarkHistory(unsigned int limit) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        Json::Value rows(Json::arrayValue);
+        for (size_t i = 0; i < benchmarks_.size() && i < limit; ++i) rows.append(benchmarks_[i]);
+        return rows;
+    }
 private:
     void update(const std::string& method, const Address& host, bool online) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -79,5 +99,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<ServiceRecord> records_;
     std::map<std::string, Json::Value> schemas_;
+    std::vector<Json::Value> benchmarks_;
+    uint64_t next_bench_id_ = 0;
 };
 } // namespace myrpc::database

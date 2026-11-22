@@ -1,17 +1,41 @@
 #pragma once
 // Provider 发送注册请求，Discoverer 缓存方法的主机列表并按策略选址。
-// LeastUsed 是本客户端累计分配次数，不是服务端实时负载；见 CONSOLE_HANDOFF.md §7。
+// LeastUsed 是本客户端累计分配次数，不是服务端实时负载；见 GRADUATION_DEFENSE_GUIDE.md §7。
 
 #include "../common/message.hpp"
 #include "../common/net.hpp"
 #include "requestor.hpp"
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <deque>
+#include <limits>
+#include <map>
 #include <random>
 
 namespace myrpc {
     namespace client {
-        // 第三种策略采用最少累计分配次数：无需服务端上报连接数或虚构权重。
-        enum class RoutingStrategy { RoundRobin, Random, LeastUsed };
+        // 负载均衡与选路策略：新增基于调用反馈的客户端自适应选路算法（Adaptive）
+        enum class RoutingStrategy { RoundRobin, Random, LeastUsed, Adaptive };
+
+        enum class NodeHealthState {
+            Healthy = 0,       // 正常健康节点，参与综合打分选路
+            PendingProbe = 1,  // 反馈过期或表现较差，标记为待探测
+            CoolingDown = 2,   // 冷却期限频等待中，避免探测风暴
+            Probing = 3        // 正在进行限量单请求探测
+        };
+
+        struct HostFeedback {
+            Address host;
+            double avg_latency_ms = 0.0;
+            double failure_rate = 0.0;
+            uint32_t consecutive_failures = 0;
+            uint32_t inflight = 0;
+            uint64_t total_calls = 0;
+            uint64_t success_calls = 0;
+            int64_t last_feedback_age_ms = -1;
+            NodeHealthState state = NodeHealthState::Healthy;
+        };
 
         class Provider {
         public:
@@ -52,14 +76,21 @@ namespace myrpc {
         class MethodHost {
         public:
             using ptr = std::shared_ptr<MethodHost>;
+            static constexpr size_t kWindowSize = 20;
+            static constexpr uint32_t kConsecutiveFailThreshold = 3;
+            static constexpr double kFailureRateThreshold = 0.5;
+            static constexpr int64_t kFeedbackExpireMs = 30000;
+            static constexpr int kBaseCooldownMs = 2000;
+            static constexpr int kMaxCooldownMs = 16000;
+
             MethodHost(){}
-            MethodHost(const std::vector<Address> &hosts):_hosts(hosts), _uses(hosts.size(), 0){}
+            MethodHost(const std::vector<Address> &hosts) {
+                for (const auto &h : hosts) addHostUnlocked(h);
+            }
 
             void addHost(const Address &host){
                 std::unique_lock<std::mutex> lock(_mutex);
-                if (std::find(_hosts.begin(), _hosts.end(), host) != _hosts.end()) return;
-                _hosts.push_back(host);
-                _uses.push_back(0);
+                addHostUnlocked(host);
             }
             void removeHost(const Address &host){
                 std::unique_lock<std::mutex> lock(_mutex);
@@ -67,34 +98,212 @@ namespace myrpc {
                     if (_hosts[i] == host){
                         _hosts.erase(_hosts.begin() + i);
                         _uses.erase(_uses.begin() + i);
+                        _metrics.erase(_metrics.begin() + i);
                         break;
                     }
                 }
             }
             Address chooseHost(RoutingStrategy strategy = RoutingStrategy::RoundRobin){
                 std::unique_lock<std::mutex> lock(_mutex);
-                if (_hosts.empty()) return {};
-                size_t pos = 0;
-                if (strategy == RoutingStrategy::RoundRobin) pos = _idx++ % _hosts.size();
-                else if (strategy == RoutingStrategy::Random) {
-                    thread_local std::mt19937 engine(std::random_device{}());
-                    pos = std::uniform_int_distribution<size_t>(0, _hosts.size() - 1)(engine);
-                } else {
-                    pos = std::min_element(_uses.begin(), _uses.end()) - _uses.begin();
+                return chooseHostUnlocked(strategy, false);
+            }
+            Address beginCall(RoutingStrategy strategy){
+                std::unique_lock<std::mutex> lock(_mutex);
+                return chooseHostUnlocked(strategy, true);
+            }
+            void recordFeedback(const Address &host, double latency_ms, bool success, bool decrement_inflight = true){
+                std::unique_lock<std::mutex> lock(_mutex);
+                auto now = std::chrono::steady_clock::now();
+                for (size_t i = 0; i < _hosts.size(); ++i){
+                    if (_hosts[i] != host) continue;
+                    auto &m = _metrics[i];
+                    if (decrement_inflight && m.inflight > 0) --m.inflight;
+                    bool was_probing = (m.state == NodeHealthState::Probing) || m.probe_inflight;
+                    m.probe_inflight = false;
+                    m.has_feedback = true;
+                    m.last_feedback_at = now;
+                    ++m.total_calls;
+                    if (success) ++m.success_calls;
+
+                    m.window.emplace_back(std::max(0.0, latency_ms), success);
+                    if (m.window.size() > kWindowSize) m.window.pop_front();
+
+                    if (success) {
+                        m.consecutive_failures = 0;
+                        m.cooldown_ms = kBaseCooldownMs;
+                        if (was_probing) {
+                            // 探测成功后清理窗口中的历史失败样本，使节点平滑恢复参与选路
+                            m.window.clear();
+                            m.window.emplace_back(std::max(0.0, latency_ms), true);
+                            m.state = NodeHealthState::Healthy;
+                        } else if (m.window.size() < 5 || calcFailureRate(m) < kFailureRateThreshold) {
+                            m.state = NodeHealthState::Healthy;
+                        }
+                    } else {
+                        ++m.consecutive_failures;
+                        if (was_probing) {
+                            m.cooldown_ms = std::min(m.cooldown_ms * 2, kMaxCooldownMs);
+                            m.state = NodeHealthState::CoolingDown;
+                            m.next_probe_at = now + std::chrono::milliseconds(m.cooldown_ms);
+                        } else if (m.consecutive_failures >= kConsecutiveFailThreshold ||
+                                   (m.window.size() >= 5 && calcFailureRate(m) >= kFailureRateThreshold)) {
+                            m.cooldown_ms = kBaseCooldownMs;
+                            m.state = NodeHealthState::CoolingDown;
+                            m.next_probe_at = now + std::chrono::milliseconds(m.cooldown_ms);
+                        }
+                    }
+                    break;
                 }
-                ++_uses[pos];
-                return _hosts[pos];
+            }
+            std::vector<HostFeedback> feedbackSnapshot(){
+                std::unique_lock<std::mutex> lock(_mutex);
+                auto now = std::chrono::steady_clock::now();
+                std::vector<HostFeedback> result;
+                result.reserve(_hosts.size());
+                for (size_t i = 0; i < _hosts.size(); ++i){
+                    const auto &m = _metrics[i];
+                    HostFeedback fb;
+                    fb.host = _hosts[i];
+                    fb.avg_latency_ms = calcAvgLatency(m);
+                    fb.failure_rate = calcFailureRate(m);
+                    fb.consecutive_failures = m.consecutive_failures;
+                    fb.inflight = m.inflight;
+                    fb.total_calls = m.total_calls;
+                    fb.success_calls = m.success_calls;
+                    fb.state = m.state;
+                    if (m.has_feedback) {
+                        fb.last_feedback_age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now - m.last_feedback_at).count();
+                    }
+                    result.push_back(fb);
+                }
+                return result;
             }
             bool empty(){
                 std::unique_lock<std::mutex> lock(_mutex);
                 return _hosts.empty();
             }
+            void resetFeedback(){
+                std::unique_lock<std::mutex> lock(_mutex);
+                _idx = 0;
+                for (size_t i = 0; i < _hosts.size(); ++i){
+                    _uses[i] = 0;
+                    uint32_t current_inflight = _metrics[i].inflight;
+                    _metrics[i] = HostMetrics{};
+                    _metrics[i].inflight = current_inflight;
+                }
+            }
 
         private:
+            struct HostMetrics {
+                std::deque<std::pair<double, bool>> window;
+                uint32_t consecutive_failures = 0;
+                uint32_t inflight = 0;
+                uint64_t total_calls = 0;
+                uint64_t success_calls = 0;
+                std::chrono::steady_clock::time_point last_feedback_at{};
+                bool has_feedback = false;
+                NodeHealthState state = NodeHealthState::Healthy;
+                std::chrono::steady_clock::time_point next_probe_at{};
+                std::chrono::steady_clock::time_point last_probe_at{};
+                int cooldown_ms = kBaseCooldownMs;
+                bool probe_inflight = false;
+            };
+
+            void addHostUnlocked(const Address &host){
+                if (std::find(_hosts.begin(), _hosts.end(), host) != _hosts.end()) return;
+                _hosts.push_back(host);
+                _uses.push_back(0);
+                _metrics.emplace_back();
+            }
+            static double calcAvgLatency(const HostMetrics &m){
+                if (m.window.empty()) return 0.0;
+                double sum = 0.0;
+                for (const auto &entry : m.window) sum += entry.first;
+                return sum / static_cast<double>(m.window.size());
+            }
+            static double calcFailureRate(const HostMetrics &m){
+                if (m.window.empty()) return 0.0;
+                size_t fails = 0;
+                for (const auto &entry : m.window) if (!entry.second) ++fails;
+                return static_cast<double>(fails) / static_cast<double>(m.window.size());
+            }
+            Address chooseHostUnlocked(RoutingStrategy strategy, bool track_inflight){
+                if (_hosts.empty()) return {};
+                size_t pos = 0;
+                if (strategy == RoutingStrategy::RoundRobin) {
+                    pos = _idx++ % _hosts.size();
+                } else if (strategy == RoutingStrategy::Random) {
+                    thread_local std::mt19937 engine(std::random_device{}());
+                    pos = std::uniform_int_distribution<size_t>(0, _hosts.size() - 1)(engine);
+                } else if (strategy == RoutingStrategy::LeastUsed) {
+                    pos = std::min_element(_uses.begin(), _uses.end()) - _uses.begin();
+                } else {
+                    pos = chooseAdaptiveUnlocked();
+                }
+                ++_uses[pos];
+                if (track_inflight) ++_metrics[pos].inflight;
+                return _hosts[pos];
+            }
+            size_t chooseAdaptiveUnlocked(){
+                auto now = std::chrono::steady_clock::now();
+                // 1. 检查健康节点反馈是否已过期，若过期则标记为待探测
+                for (size_t i = 0; i < _hosts.size(); ++i){
+                    auto &m = _metrics[i];
+                    if (m.state == NodeHealthState::Healthy && m.has_feedback) {
+                        auto age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now - m.last_feedback_at).count();
+                        if (age_ms >= kFeedbackExpireMs) {
+                            m.state = NodeHealthState::PendingProbe;
+                            m.next_probe_at = now;
+                        }
+                    }
+                }
+                // 2. 异常/过期节点限频探测：仅在冷却间隔到期且无在途探测时放行 1 个请求
+                for (size_t i = 0; i < _hosts.size(); ++i){
+                    auto &m = _metrics[i];
+                    if ((m.state == NodeHealthState::PendingProbe || m.state == NodeHealthState::CoolingDown) &&
+                        !m.probe_inflight && now >= m.next_probe_at) {
+                        m.state = NodeHealthState::Probing;
+                        m.probe_inflight = true;
+                        m.last_probe_at = now;
+                        return i;
+                    }
+                }
+                // 3. 从健康节点中基于 延迟 + 失败率 + 在途请求数 计算综合代价选最优
+                size_t best_healthy = _hosts.size();
+                double best_score = std::numeric_limits<double>::max();
+                for (size_t i = 0; i < _hosts.size(); ++i){
+                    const auto &m = _metrics[i];
+                    if (m.state != NodeHealthState::Healthy) continue;
+                    double avg_lat = m.window.empty() ? 1.0 : std::max(0.05, calcAvgLatency(m));
+                    double fail_rate = calcFailureRate(m);
+                    double score = avg_lat * (1.0 + fail_rate * 8.0) * (1.0 + m.inflight * 0.35);
+                    if (best_healthy == _hosts.size() || score < best_score - 1e-6 ||
+                        (std::abs(score - best_score) <= 1e-6 && _uses[i] < _uses[best_healthy])) {
+                        best_healthy = i;
+                        best_score = score;
+                    }
+                }
+                if (best_healthy != _hosts.size()) return best_healthy;
+                // 4. 若全部节点均处于冷却/探测中，退化选择连续失败最少且负载最低的节点兜底
+                size_t fallback = 0;
+                for (size_t i = 1; i < _hosts.size(); ++i){
+                    const auto &a = _metrics[i];
+                    const auto &b = _metrics[fallback];
+                    if (a.consecutive_failures < b.consecutive_failures ||
+                        (a.consecutive_failures == b.consecutive_failures && a.inflight < b.inflight)) {
+                        fallback = i;
+                    }
+                }
+                return fallback;
+            }
+
             std::mutex _mutex;
             size_t _idx = 0;
             std::vector<Address> _hosts;
             std::vector<size_t> _uses;
+            std::vector<HostMetrics> _metrics;
         };
 
         class Discoverer {
@@ -107,51 +316,40 @@ namespace myrpc {
             {}
             bool serviceDiscover(const BaseConnection::ptr &conn, const std::string &method, Address &host,
                                  RoutingStrategy strategy = RoutingStrategy::RoundRobin){
-                // 先查找发现的目标服务是否已有保存的主机信息
+                return discoverInternal(conn, method, host, strategy, false);
+            }
+            bool beginCall(const BaseConnection::ptr &conn, const std::string &method, Address &host,
+                           RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                return discoverInternal(conn, method, host, strategy, true);
+            }
+            void recordFeedback(const std::string &method, const Address &host, double latency_ms,
+                                bool success, bool decrement_inflight = true){
+                MethodHost::ptr mh;
                 {
                     std::unique_lock<std::mutex> lock(_mutex);
                     auto it = _method_hosts.find(method);
-                    if (it != _method_hosts.end()){
-                        if (!it->second->empty()){
-                            host = it->second->chooseHost(strategy);
-                            client_logger->DEBUG("服务发现 '%s': 从本地缓存中选择主机 %s:%d", method.c_str(), host.first.c_str(), host.second);
-                            return true;   // 注意找到主机后返回的是true
-                        }
-                    }
+                    if (it == _method_hosts.end()) return;
+                    mh = it->second;
                 }
-                client_logger->DEBUG("服务发现 '%s': 本地无缓存, 向注册中心请求", method.c_str());
-                // 不存在就向服务中心发送服务发现请求
-                auto svr_req = MessageFactory::create<ServiceRequest>();
-                svr_req->setMsgId(UuId::uuId());
-                svr_req->setMsgType(MsgType::REQ_SERVICE);
-                svr_req->setServiceOptype(ServiceOpType::SERVICE_DISCOVERY);
-                svr_req->setMethod(method);
-                BaseMessage::ptr msg;
-                bool ret = _requestor->send(conn, svr_req, msg);
-                if (ret == false){
-                    client_logger->ERROR("服务发现 '%s' 请求发送失败!", method.c_str());
-                    return false;
+                mh->recordFeedback(host, latency_ms, success, decrement_inflight);
+            }
+            std::map<std::string, std::vector<HostFeedback>> feedbackSnapshot(){
+                std::map<std::string, MethodHost::ptr> copy;
+                {
+                    std::unique_lock<std::mutex> lock(_mutex);
+                    for (const auto &entry : _method_hosts) copy.emplace(entry.first, entry.second);
                 }
-                auto svr_rsp=std::dynamic_pointer_cast<ServiceResponse>(msg);
-                if (svr_rsp.get() == nullptr){
-                    client_logger->ERROR("服务发现 '%s' 响应消息转换失败!", method.c_str());
-                    return false;
+                std::map<std::string, std::vector<HostFeedback>> result;
+                for (const auto &entry : copy) result.emplace(entry.first, entry.second->feedbackSnapshot());
+                return result;
+            }
+            void resetFeedback(){
+                std::vector<MethodHost::ptr> copy;
+                {
+                    std::unique_lock<std::mutex> lock(_mutex);
+                    for (const auto &entry : _method_hosts) copy.push_back(entry.second);
                 }
-                if (svr_rsp->getRCode() != RCode::RCODE_OK){
-                    client_logger->ERROR("服务发现 '%s' 失败! 原因: %s", method.c_str(), errReason(svr_rsp->getRCode()).c_str());
-                    return false;
-                }
-                // 从响应中获取主机信息并建立新的映射关系保存
-                std::unique_lock<std::mutex> lock(_mutex);
-                auto method_host = std::make_shared<MethodHost>(svr_rsp->getHosts());
-                if (method_host->empty()){
-                    client_logger->ERROR("服务发现 '%s' 成功, 但未返回任何可用的服务主机!", method.c_str());
-                    return false;
-                }
-                host = method_host->chooseHost(strategy);
-                _method_hosts[method] = method_host;
-                client_logger->INFO("服务发现 '%s' 成功, 缓存 %zu 个主机, 本次选择: %s:%d", method.c_str(), svr_rsp->getHosts().size(), host.first.c_str(), host.second);
-                return true;
+                for (auto &mh : copy) mh->resetFeedback();
             }
 
             // 服务请求操作 服务上线与下线的回调处理——注册到Dispatcher事件分发器中
@@ -186,6 +384,62 @@ namespace myrpc {
             }
 
         private:
+            bool discoverInternal(const BaseConnection::ptr &conn, const std::string &method, Address &host,
+                                  RoutingStrategy strategy, bool track_inflight){
+                {
+                    MethodHost::ptr cached;
+                    {
+                        std::unique_lock<std::mutex> lock(_mutex);
+                        auto it = _method_hosts.find(method);
+                        if (it != _method_hosts.end()) cached = it->second;
+                    }
+                    if (cached && !cached->empty()){
+                        host = track_inflight ? cached->beginCall(strategy) : cached->chooseHost(strategy);
+                        client_logger->DEBUG("服务发现 '%s': 从本地缓存中选择主机 %s:%d", method.c_str(), host.first.c_str(), host.second);
+                        return true;
+                    }
+                }
+                client_logger->DEBUG("服务发现 '%s': 本地无缓存, 向注册中心请求", method.c_str());
+                auto svr_req = MessageFactory::create<ServiceRequest>();
+                svr_req->setMsgId(UuId::uuId());
+                svr_req->setMsgType(MsgType::REQ_SERVICE);
+                svr_req->setServiceOptype(ServiceOpType::SERVICE_DISCOVERY);
+                svr_req->setMethod(method);
+                BaseMessage::ptr msg;
+                bool ret = _requestor->send(conn, svr_req, msg);
+                if (ret == false){
+                    client_logger->ERROR("服务发现 '%s' 请求发送失败!", method.c_str());
+                    return false;
+                }
+                auto svr_rsp = std::dynamic_pointer_cast<ServiceResponse>(msg);
+                if (svr_rsp.get() == nullptr){
+                    client_logger->ERROR("服务发现 '%s' 响应消息转换失败!", method.c_str());
+                    return false;
+                }
+                if (svr_rsp->getRCode() != RCode::RCODE_OK){
+                    client_logger->ERROR("服务发现 '%s' 失败! 原因: %s", method.c_str(), errReason(svr_rsp->getRCode()).c_str());
+                    return false;
+                }
+                MethodHost::ptr method_host;
+                {
+                    std::unique_lock<std::mutex> lock(_mutex);
+                    auto it = _method_hosts.find(method);
+                    if (it != _method_hosts.end() && !it->second->empty()){
+                        method_host = it->second;
+                        for (const auto &h : svr_rsp->getHosts()) method_host->addHost(h);
+                    } else {
+                        method_host = std::make_shared<MethodHost>(svr_rsp->getHosts());
+                        if (!method_host->empty()) _method_hosts[method] = method_host;
+                    }
+                }
+                if (method_host->empty()){
+                    client_logger->ERROR("服务发现 '%s' 成功, 但未返回任何可用的服务主机!", method.c_str());
+                    return false;
+                }
+                host = track_inflight ? method_host->beginCall(strategy) : method_host->chooseHost(strategy);
+                client_logger->INFO("服务发现 '%s' 成功, 缓存 %zu 个主机, 本次选择: %s:%d", method.c_str(), svr_rsp->getHosts().size(), host.first.c_str(), host.second);
+                return true;
+            }
             std::mutex _mutex;
             std::unordered_map<std::string, MethodHost::ptr> _method_hosts;
             Requestor::ptr _requestor;

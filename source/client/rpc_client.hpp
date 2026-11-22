@@ -1,6 +1,6 @@
 #pragma once
 // 客户端组合层：注册、发现、RPC 及主题连接；复用 MuduoClient/Requestor/Dispatcher。
-// 注册定期心跳；RPC 可直连或发现后选路，三种 call 形式均支持选路策略；见 CONSOLE_HANDOFF.md §6–7。
+// 注册定期心跳；RPC 可直连或发现后选路，三种 call 形式均支持选路策略；见 GRADUATION_DEFENSE_GUIDE.md §6–7。
 
 #include "../common/message.hpp"
 #include "../common/net.hpp"
@@ -112,6 +112,19 @@ namespace myrpc {
                                  RoutingStrategy strategy = RoutingStrategy::RoundRobin){
                 return _discoverer->serviceDiscover(_client->connection(), method, host, strategy);
             }
+            bool beginCall(const std::string &method, Address &host,
+                           RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                return _discoverer->beginCall(_client->connection(), method, host, strategy);
+            }
+            void recordFeedback(const std::string &method, const Address &host, double latency_ms, bool success){
+                _discoverer->recordFeedback(method, host, latency_ms, success);
+            }
+            std::map<std::string, std::vector<HostFeedback>> feedbackSnapshot(){
+                return _discoverer->feedbackSnapshot();
+            }
+            void resetFeedback(){
+                _discoverer->resetFeedback();
+            }
 
         private:
             Requestor::ptr _requestor;
@@ -154,16 +167,29 @@ namespace myrpc {
             bool call(const std::string &method, const Json::Value &params,
                       Json::Value &result, Address &selected,
                       RoutingStrategy strategy = RoutingStrategy::RoundRobin){
-                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy);
+                auto started = std::chrono::steady_clock::now();
+                bool has_host = false;
+                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy, true, &has_host);
+                auto finish_feedback = [&](bool ok){
+                    if (_enablediscovery && has_host) {
+                        double elapsed_ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - started).count();
+                        _discovery_client->recordFeedback(method, selected, elapsed_ms, ok);
+                    }
+                };
                 if (rpc_client.get() == nullptr){
+                    finish_feedback(false);
                     return false;
                 }
                 auto conn = rpc_client->connection();
                 if(!conn){
                     client_logger->ERROR("连接无效,调用失败");
+                    finish_feedback(false);
                     return false;
                 }
-                return _caller->call(conn, method, params, result);
+                bool ok = _caller->call(conn, method, params, result);
+                finish_feedback(ok);
+                return ok;
             }
             bool call(const std::string &method, const Json::Value &params, RpcCaller::JsonRspFuture &result){
                 Address selected;
@@ -172,16 +198,36 @@ namespace myrpc {
             bool call(const std::string &method, const Json::Value &params,
                       RpcCaller::JsonRspFuture &result, Address &selected,
                       RoutingStrategy strategy = RoutingStrategy::RoundRobin){
-                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy);
+                auto started = std::chrono::steady_clock::now();
+                bool has_host = false;
+                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy, true, &has_host);
                 if (rpc_client.get() == nullptr){
+                    if (_enablediscovery && has_host) _discovery_client->recordFeedback(method, selected, 0.0, false);
                     return false;
                 }
                 auto conn = rpc_client->connection();
                 if(!conn){
                     client_logger->ERROR("连接无效,调用失败");
+                    if (_enablediscovery && has_host) _discovery_client->recordFeedback(method, selected, 0.0, false);
                     return false;
                 }
-                return _caller->call(conn, method, params, result);
+                auto prom = std::make_shared<std::promise<Json::Value>>();
+                result = prom->get_future();
+                auto discovery = _enablediscovery ? _discovery_client : nullptr;
+                bool sent = _caller->callWithStatus(conn, method, params,
+                    [prom, discovery, has_host, method, selected, started](bool ok, const Json::Value &val) {
+                        if (discovery && has_host) {
+                            double elapsed_ms = std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - started).count();
+                            discovery->recordFeedback(method, selected, elapsed_ms, ok);
+                        }
+                        if (ok) prom->set_value(val);
+                        else prom->set_exception(std::make_exception_ptr(std::runtime_error("RPC 调用失败")));
+                    });
+                if (!sent && discovery && has_host) {
+                    discovery->recordFeedback(method, selected, 0.0, false);
+                }
+                return sent;
             }
             bool call(const std::string &method, const Json::Value &params, const RpcCaller::JsonRspCallBack &user_cb){
                 Address selected;
@@ -190,39 +236,73 @@ namespace myrpc {
             bool call(const std::string &method, const Json::Value &params,
                       const RpcCaller::JsonRspCallBack &user_cb, Address &selected,
                       RoutingStrategy strategy = RoutingStrategy::RoundRobin){
-                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy);
+                auto started = std::chrono::steady_clock::now();
+                bool has_host = false;
+                BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy, true, &has_host);
                 if (rpc_client.get() == nullptr){
+                    if (_enablediscovery && has_host) _discovery_client->recordFeedback(method, selected, 0.0, false);
                     return false;
                 }
                 auto conn = rpc_client->connection();
                 if(!conn){
                     client_logger->ERROR("连接无效,调用失败");
+                    if (_enablediscovery && has_host) _discovery_client->recordFeedback(method, selected, 0.0, false);
                     return false;
                 }
-                return _caller->call(conn, method, params, user_cb);
+                auto discovery = _enablediscovery ? _discovery_client : nullptr;
+                bool sent = _caller->callWithStatus(conn, method, params,
+                    [user_cb, discovery, has_host, method, selected, started](bool ok, const Json::Value &val) {
+                        if (discovery && has_host) {
+                            double elapsed_ms = std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - started).count();
+                            discovery->recordFeedback(method, selected, elapsed_ms, ok);
+                        }
+                        user_cb(ok ? val : Json::Value());
+                    });
+                if (!sent && discovery && has_host) {
+                    discovery->recordFeedback(method, selected, 0.0, false);
+                }
+                return sent;
+            }
+            std::map<std::string, std::vector<HostFeedback>> feedbackSnapshot(){
+                if (!_discovery_client) return {};
+                return _discovery_client->feedbackSnapshot();
+            }
+            void resetFeedback(){
+                if (_discovery_client) _discovery_client->resetFeedback();
             }
 
         private:
             // 根据方法名查找Rpc客户端连接
             BaseClient::ptr getRpcClient(const std::string &method, Address *selected = nullptr,
-                                         RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                                         RoutingStrategy strategy = RoutingStrategy::RoundRobin,
+                                         bool track_inflight = false, bool *has_host = nullptr){
                 BaseClient::ptr client;
                 if(_enablediscovery){
                     client_logger->DEBUG("服务发现模式已启用, 开始查找服务 '%s'", method.c_str());
-                    // 如果是设置了服务发现功能 需要先进行服务发现获取可提供服务的主机地址
                     Address host;
-                    bool ret = _discovery_client->serviceDiscover(method, host, strategy);
+                    bool ret = track_inflight
+                        ? _discovery_client->beginCall(method, host, strategy)
+                        : _discovery_client->serviceDiscover(method, host, strategy);
                     if (ret == false){
                         client_logger->ERROR("服务发现失败, 无法找到 '%s' 服务的提供者", method.c_str());
                         return BaseClient::ptr();
                     }
-                    // 根据获取到的主机地址到连接池中查找已存在的连接 不存在则创建新的连接
+                    if (has_host) *has_host = true;
                     if (selected) *selected = host;
 
                     client = getRpcClient(host);
-                    if (client.get() == nullptr){
-                        client_logger->INFO("连接池中无可用连接, 为 '%s' @ %s:%d 创建新连接", method.c_str(), host.first.c_str(), host.second);
-                        client = newRpcClient(host);
+                    if (client.get() == nullptr || !client->connected()){
+                        std::lock_guard<std::mutex> conn_lock(_connect_mutex);
+                        client = getRpcClient(host);
+                        if (client.get() != nullptr && !client->connected()) {
+                            delRpcClient(host);
+                            client.reset();
+                        }
+                        if (client.get() == nullptr) {
+                            client_logger->INFO("连接池中无可用连接, 为 '%s' @ %s:%d 创建新连接", method.c_str(), host.first.c_str(), host.second);
+                            client = newRpcClient(host);
+                        }
                     }
                     else {
                         client_logger->DEBUG("从连接池中复用连接 -> %s:%d", host.first.c_str(), host.second);
@@ -290,6 +370,7 @@ namespace myrpc {
             RpcCaller::ptr _caller;
             BaseClient::ptr _rpc_client;
             std::mutex _mutex;
+            std::mutex _connect_mutex;
             // 连接池——开启服务发现功能才需要 用来存储已建立的Rpc客户端连接
             std::unordered_map<Address, BaseClient::ptr, AddressHash> _rpc_client_pool;
         };
@@ -332,6 +413,9 @@ namespace myrpc {
                 return _topic_manager->topicPublish(_topic_client->connection(), topic_name, msg);
             }
 
+            bool connected() const {
+                return _topic_client && _topic_client->connected();
+            }
             void shutdown(){
                 _topic_client->shutdown();
             }

@@ -46,14 +46,22 @@ namespace myrpc{
                 delReqDescribe(id);
             }
 
-            // 发送请求 异步处理响应消息对象
-            bool send(const BaseConnection::ptr &conn, const BaseMessage::ptr &req_msg, BaseMessage::ptr &rsp_msg){
-                AsyncFuture async_future;                
+            // 发送请求 同步等待响应消息对象（带超时保护，防止节点异常断连导致线程永久阻塞）
+            bool send(const BaseConnection::ptr &conn, const BaseMessage::ptr &req_msg,
+                      BaseMessage::ptr &rsp_msg, int timeout_ms = 5000){
+                AsyncFuture async_future;
                 bool ret = send(conn, req_msg, async_future);
                 if (ret == false){
                     return false;
                 }
-                rsp_msg = async_future.get();             // 从future对象中获取响应结果
+                if (timeout_ms > 0) {
+                    if (async_future.wait_for(std::chrono::milliseconds(timeout_ms)) != std::future_status::ready) {
+                        delReqDescribe(req_msg->getMsgId());
+                        client_logger->ERROR("请求超时 (%d ms) -> ID: %s", timeout_ms, req_msg->getMsgId().c_str());
+                        return false;
+                    }
+                }
+                rsp_msg = async_future.get();
                 return true;
             }
             bool send(const BaseConnection::ptr &conn, const BaseMessage::ptr &req_msg, AsyncFuture &async_future){

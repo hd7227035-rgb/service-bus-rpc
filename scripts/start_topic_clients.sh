@@ -1,6 +1,6 @@
 #!/bin/bash
-# 在仓库根目录运行；主题默认 18086（RPC 示例占 8083–8086），控制端口默认 19001–19003。
-# 注册中心默认探测这三个端口；更改时同步设置 SERVICE_BUS_TOPIC_CLIENT_PORTS，详见 CONSOLE_HANDOFF.md。
+# 在仓库根目录运行；主题默认 18086，控制端口默认 19001 起（注册中心默认探测 19001–19005）。
+# 更改端口范围时同步设置 SERVICE_BUS_TOPIC_CLIENT_PORTS，详见 GRADUATION_DEFENSE_GUIDE.md。
 set -u
 TOPIC_SERVER_PORT=${1:-18086}
 BASE_CONTROL_PORT=${2:-19001}

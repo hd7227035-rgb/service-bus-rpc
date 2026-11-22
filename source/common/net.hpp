@@ -1,6 +1,6 @@
 
 // 传输层适配：Muduo 缓冲区/连接/客户端/服务端接入 Base* 抽象和消息协议。
-// 后端整体调用链见 CONSOLE_HANDOFF.md §6。
+// 后端整体调用链见 GRADUATION_DEFENSE_GUIDE.md §6。
 
 #pragma once
 #include <muduo/net/TcpServer.h>
@@ -175,9 +175,10 @@ namespace myrpc{
     class MuduoServer : public BaseServer {
     public:
         using ptr=std::shared_ptr<MuduoServer>;
-        MuduoServer(const int &port)
+        MuduoServer(const int &port, int thread_num = 4)
         :_server(&_baseloop, muduo::net::InetAddress("0.0.0.0", port), "MuduoServer", muduo::net::TcpServer::kReusePort),
-        _protocal(ProtocalFactory::create<LVProtocal>())
+        _protocal(ProtocalFactory::create<LVProtocal>()),
+        _thread_num(thread_num)
         {}
 
         void start(){
@@ -185,6 +186,9 @@ namespace myrpc{
             _server.setConnectionCallback(std::bind(&MuduoServer::onConnection, this, std::placeholders::_1));
             _server.setMessageCallback(std::bind(&MuduoServer::onMessage, this,
                 std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+            if (_thread_num > 0) {
+                _server.setThreadNum(_thread_num);
+            }
             _server.start();
             _baseloop.loop();
         }
@@ -266,6 +270,7 @@ namespace myrpc{
 
     private:
         const size_t maxData = (1 << 16);
+        int _thread_num = 4;
         BaseProtocol::ptr _protocal;        // 服务端中收到的所有连接都共享同一个协议对象
         std::mutex _mutex;
         muduo::net::EventLoop _baseloop;

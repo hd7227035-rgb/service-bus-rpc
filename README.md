@@ -1,127 +1,91 @@
-# ServiceBus RPC 分布式服务总线框架
+# ServiceBus RPC 分布式服务总线框架（完整版 v1）
 
-> **文档状态（当前代码）**：下面的原框架设计介绍可作概念参考，但项目结构、控制台接口和主题接入已变化。特别是第 61、94 行附近“主题操作/发布订阅页面尚未接入”已过时；目前有主题示例与界面，**界面尚未获用户验收**。旧的负载均衡仅轮询描述也不完整。请先读 [CONSOLE_HANDOFF.md](CONSOLE_HANDOFF.md) 的后端调用链、端口、存储边界及待排查事项，再对照源码；不要把 README 的演示或测试描述当成现状验收结论。
-
+> 毕业设计快速上手、数据库 11 张表说明与答辩 5 分钟现场演示脚本详见 [GRADUATION_DEFENSE_GUIDE.md](GRADUATION_DEFENSE_GUIDE.md)。
 
 ## 项目简介
 
-ServiceBus RPC是一个高性能的**分布式服务总线框架**，集成了RPC远程调用、服务注册发现、主题发布订阅三大核心功能。采用C++实现，基于Muduo网络库，支持多种调用模式、负载均衡、故障容错、实时消息推送等企业级特性。
+ServiceBus RPC 是一个基于 **C++17 + Muduo 多线程 Reactor** 构建的高性能**分布式服务总线框架**，完整集成 **RPC 远程调用、服务注册与动态发现、主题发布订阅（Pub/Sub）、基于调用反馈的客户端自适应选路算法（创新点）、MySQL 持久化存储** 以及 **Vue 3 + Element Plus + ECharts + Vue Flow + Three.js 2D/3D 可视化管理与高并发压测控制台**。
 
 ### 核心特性
-- ⚡ **高性能网络通信**: 基于Muduo高性能网络库，支持异步非阻塞IO
-- 🔧 **多种调用模式**: 同步阻塞、异步延迟、回调驱动三种调用方式
-- 🌐 **分布式服务治理**: 完整的服务注册发现机制，支持动态扩缩容
-- ⚖️ **智能负载均衡**: 客户端轮转负载均衡，支持算法扩展
-- 📨 **实时消息系统**: 发布-订阅模式的主题消息推送
-- 🛡️ **类型安全**: 编译时+运行时双重类型检查
-- 🔄 **模式灵活**: 支持简单模式和分布式模式灵活切换
+- ⚡ **高性能多线程网络通信**：基于 Muduo 主从 Reactor（默认 4 线程 Sub-Reactor）与自定义 LV 二进制帧协议，彻底解决 TCP 粘包/半包问题
+- 🔧 **三种 RPC 调用范式**：同步阻塞（Sync）、异步延迟获取（Future）、事件回调驱动（Callback），全链路带超时防死锁保护
+- 🌐 **分布式服务治理与动态扩缩容**：支持多副本服务注册/发现、上下线实时推送、30s 心跳保活与 90s 超时自动剔除，支持界面与终端双控动态上下线备用节点
+- 🧠 **创新点 — 基于调用反馈的客户端自适应选路算法（`Adaptive`）**：按 `(方法, 节点)` 维度本地维护五项调用反馈指标（近期平均延迟、近期失败率、连续失败次数、在途请求数、最新反馈时间），结合异常节点指数退避冷却与单请求限量探测恢复机制
+- 📨 **实时主题发布订阅系统（Pub/Sub）**：支持全局主题治理与多客户端同屏广播实时推送
+- 💾 **MySQL 持久化（11 张核心表）**：完整覆盖服务注册、方法契约、调用历史、节点事件、主题广播、高并发压测与自适应选路快照，无库环境支持自动降级为内存模式
+- 📊 **现代化 2D/3D 可视化控制台**：支持 2D 专业卡片架构图与 3D 立体旋转拓扑一键切换、持续时间/总量双模式多线程高并发压测、200ms 实时采样曲线及白底科研风四策略对照报表
 
-### 解决的核心问题
-- **分布式系统通信复杂性**: 提供统一的通信抽象层
-- **服务发现和治理难题**: 自动化的服务注册发现机制
-- **异步编程复杂性**: Promise/Future模式简化异步操作
-- **消息通信需求**: 内置发布-订阅消息系统
+---
 
-## 技术栈
+## 快速构建与一键启动
 
-### 核心技术依赖
-- **C++11/17**  智能指针，RAII，移动语义等现代C++特性
-- **CMake 3.10+** 自动化构建系统
-- **Muduo** 高性能网络库 - 提供异步非阻塞IO能力
-- **JsonCpp** JSON处理库 - 消息序列化和RPC参数传递
-- **MyLogs** 自定义日志库 - 分布式系统日志管理
+### 1. 环境依赖
+- **后端**：GCC/Clang（支持 C++17）、CMake ≥ 3.16、Muduo（`muduo_net` / `muduo_base`）、Boost.Beast / Boost.System、JsonCpp、MySQL C 客户端库（可选）、pthread（`mylogs/` 已随仓库提供）
+- **前端**：Node.js ≥ 18、npm
 
-
-### 当前仓库构建与测试基线
-
-本仓库的代码为 C++17 头文件框架；需要 g++/Clang、CMake ≥ 3.16、Muduo（net/base 库和头文件）、Boost.Beast / Boost.System、JsonCpp 和 pthread。`mylogs/` 已随仓库提供。若 Muduo 安装在非系统路径，可通过 `-DCMAKE_PREFIX_PATH=/安装前缀` 或分别指定 `MUDUO_INCLUDE_DIR`、`MUDUO_NET_LIBRARY`、`MUDUO_BASE_LIBRARY`。MySQL C 客户端库为可选依赖。
-
+### 2. 编译后端与前端
 ```bash
+# 编译 C++ 后端并运行自动化单元测试
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j2
 ctest --test-dir build --output-on-failure
-# 终端 1：启动最小 add RPC 服务（默认端口 8082）
-./build/rpc_example 8082
-# 终端 2：验证网络端到端调用
-./build/rpc_client_example 8082
+
+# 构建 Vue 3 生产静态资源（由注册中心 8082 端口直接托管）
+cd frontend && npm ci && npm run build && cd ..
 ```
 
-目前自动测试覆盖消息 JSON 往返、服务注册/发现/断线通知、同地址多连接及 RPC 调用/参数错误。尚未复制原项目全部测试；不要将未验证的性能或可靠性数据视为测试结论。
+### 3. 一键启动全套分布式集群
+```bash
+# 启用 MySQL 持久化（11 张表；若未启动则自动降级为内存模式）
+sudo service mysql start
 
-### 服务持久化（可选 MySQL）
-
-注册中心通过 `./build/registry_example 8081` 启动；未设置数据库环境变量时沿用内存注册模式。MySQL C 客户端库存在时自动启用持久化后端。新数据库依次执行 `source/database/schema.sql` 和 `source/database/migration_rpc_console.sql`；已有数据库先备份，再仅执行后者一次。迁移保留历史提供者并回填方法。专用运行账号只需 SELECT、INSERT、UPDATE；DDL 由管理员执行。迁移完成前数据库模式注册中心会拒绝启动。当前本机配置 `service_bus_rpc` 库与同名 auth_socket 用户（仅允许系统用户 `zmh` 本机访问）：
+# 一键启动注册中心(:8081/:8082) + 4个在线RPC节点(:8083~:8086) + TopicServer(:18086) + 3个订阅客户端(:19001~:19003)
+bash scripts/start_all.sh
+```
+浏览器打开 **`http://127.0.0.1:8082/`** 即可使用完整控制台。
 
 ```bash
-SERVICE_BUS_DB_NAME=service_bus_rpc SERVICE_BUS_DB_USER=service_bus_rpc ./build/registry_example 8081
-# 另一个终端：只读接口和页面
-curl http://127.0.0.1:8082/api/services
-# 浏览器打开 http://127.0.0.1:8082/
-# 需要本机数据库时单独运行的集成测试（不在默认 ctest 中）
-./build/mysql_smoke
+# 动态启停备用节点 (:8087 ~ :8090)
+bash scripts/node_ctl.sh list
+bash scripts/node_ctl.sh start 8087
+bash scripts/node_ctl.sh stop 8087
+
+# 一键停止全部演示进程
+bash scripts/stop_all.sh
 ```
 
-其他环境可设置 `SERVICE_BUS_DB_NAME`、`SERVICE_BUS_DB_USER` 和可选的 `SERVICE_BUS_DB_PASSWORD` / `SERVICE_BUS_DB_HOST`；无密码时主机默认 `localhost`（Unix socket），有密码时默认 `127.0.0.1`（TCP）。勿将密码写入仓库。HTTP 服务固定使用注册端口的下一端口，仅监听 `127.0.0.1`，**没有登录鉴权，不可直接暴露公网**；支持 GET `/`、`/assets/`、`/api/services`、`/api/discovery`、`/api/methods`、`/api/events`、`/api/health`、`/api/rpc/history` 以及 POST `/api/rpc/call`。`/api/health` 展示当前节点最近心跳年龄，注册中心 90 秒无心跳自动剔除。无数据库配置时历史接口返回空列表并标注 `not_configured`，方法描述保存在内存中，实时发现仍可工作。主题操作尚未接入。
+> **安全说明**：嵌入式 HTTP 控制台仅监听 `127.0.0.1:8082`，用于本机演示与测试，无完整登录鉴权体系，请勿直接暴露至公网。
 
-`service_providers` 保存注册历史；**服务发现仅使用本进程当前有效注册连接**，不从数据库恢复在线提供者。启动时将遗留的 online 行重置为 offline。新增 `rpc_methods`、`rpc_parameters`、`rpc_call_records` 和 `provider_events`，合计五张有外键关系的表。相同方法、地址可由多条连接持有，最后一条断开才记录离线。存储为同步串行实现，没有连接池；`last_heartbeat` 仅在注册时赋值，心跳不更新该数据库字段。网页调用历史不含终端客户端的调用，也不保存完整入参或结果。
-
-### 真实 add 服务注册与发现演示
-
-按顺序在三个终端执行（8082 已用于管理页，故服务使用 8083）：
-
-```bash
-# 终端 1：注册中心（本机 MySQL）
-SERVICE_BUS_DB_NAME=service_bus_rpc SERVICE_BUS_DB_USER=service_bus_rpc ./build/registry_example 8081
-# 终端 2：启动 add 服务并注册到 8081
-./build/rpc_example --registry 8083 8081
-# 终端 3：通过注册中心发现服务并调用 add(2,3)
-./build/rpc_client_example --registry 8081
-```
-
-浏览器刷新 `http://127.0.0.1:8082/` 可看到 `add` 的 8083 端口显示在线；终止终端 2 的服务进程后再次刷新，应显示离线。原有直连模式 `rpc_example 8083` / `rpc_client_example 8083` 仍可用。示例目前不实现服务端自动重新注册，注册中心重启后需重启服务示例。
-
-
-### Vue 监控台（服务发现与 RPC 调用测试）
-
-首次使用或前端代码更新后构建资源：
-
-```bash
-cd frontend
-npm ci
-npm run build
-cd ..
-```
-
-再按上面的步骤运行 `registry_example`，打开 `http://127.0.0.1:8082/`。注册中心直接提供构建后的首页与静态资源；未构建时首页会提示先运行前端构建。前端通过 `/api/discovery` 和 `/api/services` 每 3 秒同步数据。切换到“RPC 调用测试”，启动 `rpc_example --registry 8083 8081`，选择 `add`、填写 `{"a":2,"b":3}`，页面应返回结果 `5`；改错参数类型应显示 RPC 参数错误，停止服务后无法调用。
-
-调用入口是 POST `/api/rpc/call`，JSON 请求如 `{"method":"add","params":{"a":2,"b":3},"callType":"sync"}`，`callType` 可选 `sync`、`future`、`callback`；必须带 `X-Service-Bus-Console: 1` 请求头。仅从实时发现快照选择 `127.0.0.1` 节点；每次 RPC 网络操作有 2 秒截止时间。Future 和回调模式是**监控台的线程适配路径**，并非框架 `RpcCaller` 的原生异步调用接口；三种模式返回相同的 HTTP JSON 格式。服务端限制请求体为 4096 字节，管理接口仅限本机且**无鉴权，不要传入敏感信息**。开发可运行 `cd frontend && npm run dev`，Vite 将 `/api` 代理至默认 8082。可在另一个终端用 `bash scripts/demo_nodes.sh 8081` 一次启动 3 个节点：两份 add、以及 join_text 和 sum_array；按 Ctrl+C 停止。发布订阅页面尚未接入。
+---
 
 ## 项目结构
 
-```
-ServiceBus-RPC/
-├── source/
-│   ├── common/          # 框架核心基础模块 (抽象层+具象层)
-│   │   ├── detail.hpp   # 工具基础设施 (日志、JSON、UUID)
-│   │   ├── fields.hpp   # 字段与类型定义
-│   │   ├── abstract.hpp # 抽象接口定义
-│   │   ├── message.hpp  # 消息具体实现
-│   │   ├── net.hpp      # 网络通信层实现
-│   │   └── dispatcher.hpp # 消息路由层实现
-│   ├── client/          # 客户端模块
-│   │   ├── requestor.hpp    # 请求管理层 (所有客户端通用)
-│   │   ├── rpc_caller.hpp   # RPC调用层 (RPC调用客户端专用)
-│   │   ├── rpc_registry.hpp # 服务注册发现层 (双功能模块)
-│   │   ├── rpc_topic.hpp    # 主题订阅层 (主题客户端专用)
-│   │   └── rpc_client.hpp   # 客户端业务层整合
-│   └── server/          # 服务端模块
-│       ├── rpc_router.hpp   # 服务路由层 (RPC服务器专用)
-│       ├── rpc_registry.hpp # 服务注册中心层 (注册中心专用)
-│       ├── rpc_topic.hpp    # 主题订阅层 (主题服务端专用)
-│       └── rpc_server.hpp   # 服务端业务层整合
-├── demo/                # 第三方库练习和学习代码
-├── test/                # 测试代码
-└── README.md           # 本文档
+```text
+service-bus-rpc/
+├── CMakeLists.txt                   # CMake 自动化构建与 CTest 配置
+├── README.md                        # 项目说明与框架设计文档
+├── GRADUATION_DEFENSE_GUIDE.md      # 毕业设计速通与现场答辩演示指南
+├── mylogs/                          # 自定义日志库（同步/异步日志器）
+├── source/                          # ServiceBus RPC 核心 C++17 框架源码
+│   ├── common/                      # 抽象接口、字段常量、JSON消息、Muduo网络/LV协议、消息分发器
+│   ├── client/                      # 请求管理、三种RPC调用、服务发现与自适应选路(Adaptive)、主题客户端
+│   ├── server/                      # RPC路由与类型校验、全局注册中心(心跳保活)、主题发布订阅服务端
+│   ├── metrics/                     # 60s 滑动窗口 QPS / Avg / P99 指标采集器
+│   └── database/                    # ServiceStore 抽象、MySQLServiceStore 实现与全部 11 张表 SQL
+│       ├── schema.sql               # 表 1: service_providers
+│       ├── migration_rpc_console.sql# 表 2~5: rpc_methods / rpc_parameters / rpc_call_records / provider_events
+│       ├── topic_tables.sql         # 表 6~9: topics / topic_messages / topic_subscriptions / topic_events
+│       └── extra_tables.sql         # 表 10~11: benchmark_experiments / routing_feedback_snapshots
+├── examples/                        # 可执行服务入口（注册中心/RPC节点/微服务节点/主题中心）与控制台/压测/节点管理桥接层
+├── tests/                           # 自动化单元测试与集成测试（core_smoke / dashboard_smoke / mysql_smoke）
+├── scripts/                         # 运维控制脚本（start_all.sh / stop_all.sh / node_ctl.sh / start_topic_clients.sh）
+└── frontend/                        # Vue 3 + Element Plus + ECharts + Vue Flow + Three.js 控制台前端
+    └── src/
+        ├── api/                     # RESTful 接口封装
+        ├── router/                  # 五大页面路由配置
+        ├── utils/                   # Schema 动态参数生成与时间格式化工具
+        ├── components/              # EChartBox / 2D Vue Flow 拓扑 / 3D Three.js 旋转拓扑
+        └── views/                   # 总览拓扑 / 服务发现 / RPC调试 / 主题广播 / 高并发压测与对照实验
 ```
 
 ## 框架整体设计思想

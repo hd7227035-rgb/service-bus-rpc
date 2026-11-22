@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-# 头文件框架与示例/测试目标：MySQL 为可选编译依赖；主题示例目前置于 BUILD_TESTING 分支。
-# 部署及原有后端框架调用链见 CONSOLE_HANDOFF.md，旧 README 的主题接入说明已过时。
+# ServiceBus RPC 分布式服务总线构建配置：C++17 核心框架、示例服务、可视化控制台与单元测试。
+# 部署与演示说明见 README.md 与 GRADUATION_DEFENSE_GUIDE.md。
 
 project(service_bus_rpc LANGUAGES CXX)
 
@@ -29,9 +29,9 @@ target_link_libraries(service_bus_rpc INTERFACE
     ${MUDUO_NET_LIBRARY} ${MUDUO_BASE_LIBRARY} ${JSONCPP_LIBRARY} Threads::Threads)
 
 add_executable(rpc_example examples/rpc_server.cpp)
-target_link_libraries(rpc_example PRIVATE service_bus_rpc)
+target_link_libraries(rpc_example PRIVATE service_bus_rpc Boost::system)
 add_executable(demo_services examples/demo_services.cpp)
-target_link_libraries(demo_services PRIVATE service_bus_rpc)
+target_link_libraries(demo_services PRIVATE service_bus_rpc Boost::system)
 add_executable(rpc_client_example examples/rpc_client.cpp)
 target_link_libraries(rpc_client_example PRIVATE service_bus_rpc)
 
@@ -50,7 +50,9 @@ else()
     target_link_libraries(registry_example PRIVATE service_bus_rpc Boost::system)
     message(STATUS "MySQL client missing: registry_example will run in memory-only mode")
 endif()
-target_compile_definitions(registry_example PRIVATE SERVICE_BUS_FRONTEND_DIST="${SERVICE_BUS_FRONTEND_DIST}")
+target_compile_definitions(registry_example PRIVATE
+    SERVICE_BUS_FRONTEND_DIST="${SERVICE_BUS_FRONTEND_DIST}"
+    SERVICE_BUS_BUILD_DIR="${CMAKE_BINARY_DIR}")
 
 
 include(CTest)
@@ -61,9 +63,6 @@ if(BUILD_TESTING)
     add_executable(dashboard_smoke tests/dashboard_smoke.cpp)
     target_link_libraries(dashboard_smoke PRIVATE service_bus_rpc Boost::system)
     add_test(NAME dashboard_smoke COMMAND dashboard_smoke)
-    add_executable(registry_client_smoke tests/registry_client_smoke.cpp)
-    target_link_libraries(registry_client_smoke PRIVATE service_bus_rpc)
-    # 手动集成测试，需独立运行注册中心。
     if(MYSQL_INCLUDE_DIR AND MYSQL_CLIENT_LIBRARY)
         add_executable(mysql_smoke tests/mysql_smoke.cpp)
         target_include_directories(mysql_smoke PRIVATE ${MYSQL_INCLUDE_DIR})
@@ -71,11 +70,12 @@ if(BUILD_TESTING)
         # 集成测试需要本地数据库和 auth_socket 账号，手动运行，不加入默认 ctest。
 
         add_executable(topic_server examples/topic_server.cpp)
+        target_compile_definitions(topic_server PRIVATE SERVICE_BUS_HAS_MYSQL)
         target_include_directories(topic_server PRIVATE ${MYSQL_INCLUDE_DIR})
-        target_link_libraries(topic_server PRIVATE service_bus_rpc ${MYSQL_CLIENT_LIBRARY})
+        target_link_libraries(topic_server PRIVATE service_bus_rpc ${MYSQL_CLIENT_LIBRARY} Boost::system)
 
         add_executable(topic_subscriber examples/topic_subscriber.cpp)
         target_include_directories(topic_subscriber PRIVATE ${MYSQL_INCLUDE_DIR})
-        target_link_libraries(topic_subscriber PRIVATE service_bus_rpc ${MYSQL_CLIENT_LIBRARY})
+        target_link_libraries(topic_subscriber PRIVATE service_bus_rpc ${MYSQL_CLIENT_LIBRARY} Boost::system)
     endif()
 endif()

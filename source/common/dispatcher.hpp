@@ -1,6 +1,6 @@
 #pragma once
 // 框架消息分发：按 MsgType 找到已注册处理器；模板回调转换消息类型后交给业务模块。
-// 注册/RPC/主题服务分别注册自己的回调；调用链见 CONSOLE_HANDOFF.md §6。
+// 注册/RPC/主题服务分别注册自己的回调；调用链见 GRADUATION_DEFENSE_GUIDE.md §6。
 
 #include <unordered_map>
 #include "net.hpp"

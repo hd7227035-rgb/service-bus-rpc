@@ -1,7 +1,9 @@
+#include "fault_injector.hpp"
 #include "source/server/rpc_server.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
-#include <algorithm>
+#include <memory>
 
 int main(int argc, char** argv) {
     myrpc::initLoggers();
@@ -16,46 +18,61 @@ int main(int argc, char** argv) {
         std::cerr << "端口应在 1..65535 范围内\n";
         return 1;
     }
+
+    auto fault = std::make_shared<myrpc::demo::FaultInjector>(port);
+    if (distributed) fault->startControlHttp();
+
+    myrpc::server::RpcServer server({"127.0.0.1", port}, distributed,
+                                   {"127.0.0.1", registry_port});
+    auto wrap_cb = [fault](auto fn) {
+        return [fault, fn](const Json::Value& p, Json::Value& r) {
+            if (!fault->beforeExecute()) {
+                r = Json::nullValue;
+                return;
+            }
+            fn(p, r);
+        };
+    };
+
     myrpc::server::SDescribeBuilder builder;
     builder.setMethod("add");
     builder.setParamDescribe("a", myrpc::server::VType::INTEGRAL);
     builder.setParamDescribe("b", myrpc::server::VType::INTEGRAL);
     builder.setResultType(myrpc::server::VType::INTEGRAL);
-    builder.setServiceCallBack([](const Json::Value& params, Json::Value& result) {
+    builder.setServiceCallBack(wrap_cb([](const Json::Value& params, Json::Value& result) {
         result = params["a"].asInt() + params["b"].asInt();
-    });
-    myrpc::server::RpcServer server({"127.0.0.1", port}, distributed,
-                                   {"127.0.0.1", registry_port});
+    }));
     server.registryMethod(builder.build());
+
     auto register_integral = [&](const std::string& name, auto callback) {
         myrpc::server::SDescribeBuilder service;
         service.setMethod(name);
         service.setParamDescribe("a", myrpc::server::VType::INTEGRAL);
         service.setParamDescribe("b", myrpc::server::VType::INTEGRAL);
         service.setResultType(myrpc::server::VType::INTEGRAL);
-        service.setServiceCallBack(callback);
+        service.setServiceCallBack(wrap_cb(callback));
         return service.build();
     };
-    auto multiply = register_integral("multiply", [](const Json::Value& p, Json::Value& r) {
+    server.registryMethod(register_integral("multiply", [](const Json::Value& p, Json::Value& r) {
         r = p["a"].asInt() * p["b"].asInt();
-    });
-    auto subtract = register_integral("subtract", [](const Json::Value& p, Json::Value& r) {
+    }));
+    server.registryMethod(register_integral("subtract", [](const Json::Value& p, Json::Value& r) {
         r = p["a"].asInt() - p["b"].asInt();
-    });
-    server.registryMethod(multiply);
-    server.registryMethod(subtract);
+    }));
+
     myrpc::server::SDescribeBuilder max_value;
     max_value.setMethod("max_value");
     max_value.setParamDescribe("values", myrpc::server::VType::ARRAY);
     max_value.setResultType(myrpc::server::VType::INTEGRAL);
-    max_value.setServiceCallBack([](const Json::Value& p, Json::Value& r) {
+    max_value.setServiceCallBack(wrap_cb([](const Json::Value& p, Json::Value& r) {
         int result = 0;
         for (const auto& value : p["values"]) if (value.isInt()) result = std::max(result, value.asInt());
         r = result;
-    });
+    }));
     server.registryMethod(max_value.build());
+
     std::cout << "RPC 节点监听 0.0.0.0:" << port
-              << "；重复方法: add, multiply, subtract, max_value"
+              << "；方法: add, multiply, subtract, max_value"
               << (distributed ? "（已向注册中心注册）" : "（独立模式）") << std::endl;
     server.start();
 }
