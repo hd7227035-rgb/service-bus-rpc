@@ -66,10 +66,12 @@ async function refreshAll() {
 onMounted(() => {
   refreshAll()
   timer = setInterval(refreshAll, 2000)
+  window.addEventListener('servicebus:refresh', refreshAll)
 })
 
 onUnmounted(() => {
   clearInterval(timer)
+  window.removeEventListener('servicebus:refresh', refreshAll)
 })
 
 const totalSubscriptions = computed(() =>
@@ -164,160 +166,179 @@ async function clearClientMsgs(client) {
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
+  <div class="page-container">
+    <header class="page-header">
       <div>
-        <h1 class="page-title">主题发布订阅工作台 (Pub/Sub)</h1>
-        <p class="page-subtitle">支持全局主题治理、实时消息广播，以及多订阅客户端同屏推送效果验证</p>
+        <h1 class="page-title">主题发布订阅</h1>
+        <p class="page-subtitle">支持全局主题治理、实时消息广播，以及多订阅客户端同屏推送效果验证。</p>
       </div>
-      <el-space>
+      <div class="page-actions">
         <el-button type="primary" :disabled="!serverOnline" @click="createVisible = true">+ 创建主题</el-button>
-        <el-button type="success" :disabled="!serverOnline || !topics.length" @click="openPublish('')">广播发布消息</el-button>
+        <el-button type="success" plain :disabled="!serverOnline || !topics.length" @click="openPublish('')">广播发布消息</el-button>
         <el-button @click="refreshAll">刷新</el-button>
-      </el-space>
-    </div>
+      </div>
+    </header>
 
     <el-alert
       v-if="!serverOnline"
       title="TopicServer 主题中心未连接（127.0.0.1:18086），请运行一键启动脚本或 ./build/topic_server 18086 mysql"
       type="warning"
       show-icon
-      style="margin-bottom: 16px;"
     />
-    <el-alert v-if="error" :title="error" type="error" show-icon style="margin-bottom: 16px;" />
+    <el-alert v-if="error" :title="error" type="error" show-icon />
 
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">TopicServer 状态</div>
-        <div class="kpi-value" :style="{ color: serverOnline ? '#10b981' : '#ef4444' }">
-          {{ serverOnline ? '在线运行' : '离线' }}
-        </div>
-        <div class="kpi-desc">基于主题服务端实时健康探针</div>
+    <!-- 四格集成指标带 -->
+    <section class="panel kpi-strip" aria-label="Pub/Sub 运行指标">
+      <div class="kpi-cell">
+        <span class="kpi-label">TopicServer 状态</span>
+        <span
+          class="kpi-value status-chip"
+          :class="serverOnline ? 'status-ok' : 'status-err'"
+          style="font-size: 1.25rem; margin-block: 0.125rem;"
+        >
+          <svg v-if="serverOnline" width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
+          </svg>
+          <svg v-else width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.28 7.22a.75.75 0 00-1.06 1.06L8.94 10l-1.72 1.72a.75.75 0 101.06 1.06L10 11.06l1.72 1.72a.75.75 0 101.06-1.06L11.06 10l1.72-1.72a.75.75 0 00-1.06-1.06L10 8.94 8.28 7.22z" clip-rule="evenodd" />
+          </svg>
+          <span>{{ serverOnline ? '在线运行' : '离线' }}</span>
+        </span>
+        <span class="kpi-meta">基于主题服务端实时健康探针</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">活跃主题总数</div>
-        <div class="kpi-value">{{ topics.length }}</div>
-        <div class="kpi-desc">{{ topicSource.includes('mysql') ? '实时状态 + MySQL 持久化' : '主题服务内存快照' }}</div>
+      <div class="kpi-cell">
+        <span class="kpi-label">活跃主题总数</span>
+        <span class="kpi-value">{{ topics.length }}</span>
+        <span class="kpi-meta">{{ topicSource.includes('mysql') ? '实时状态 + MySQL 持久化' : '主题服务内存快照' }}</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">在线订阅客户端</div>
-        <div class="kpi-value">{{ clients.filter(c => c.online).length }} / {{ clients.length }}</div>
-        <div class="kpi-desc">本机受控订阅节点集群</div>
+      <div class="kpi-cell">
+        <span class="kpi-label">在线订阅客户端</span>
+        <span class="kpi-value">{{ clients.filter(c => c.online).length }} / {{ clients.length }}</span>
+        <span class="kpi-meta">本机受控订阅节点集群</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">当前活跃订阅关系</div>
-        <div class="kpi-value">{{ totalSubscriptions }}</div>
-        <div class="kpi-desc">多对多主题订阅映射总计</div>
+      <div class="kpi-cell">
+        <span class="kpi-label">当前活跃订阅关系</span>
+        <span class="kpi-value">{{ totalSubscriptions }}</span>
+        <span class="kpi-meta">多对多主题订阅映射总计</span>
       </div>
-    </div>
+    </section>
 
     <!-- 全局主题列表 -->
-    <el-card shadow="never" class="card-panel">
-      <template #header>
-        <div class="card-header-flex">
-          <span class="card-title">全局主题列表（实时同步自 TopicServer）</span>
-          <span style="font-size: 12px; color: #64748b;">创建/发布直接走原生 TopicClient TCP 协议</span>
+    <section class="panel" aria-labelledby="topics-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="topics-heading" class="panel-title">全局主题列表（实时同步自 TopicServer）</h2>
+          <p class="panel-sub">创建与消息广播直连原生 TopicClient TCP 协议</p>
         </div>
-      </template>
-      <el-table :data="topics" stripe empty-text="当前暂无主题，点击右上角“+ 创建主题”即可创建">
-        <el-table-column prop="topic" label="主题名称" min-width="150">
+        <span class="sync-pill mono">127.0.0.1:18086</span>
+      </div>
+      <el-table :data="topics" stripe empty-text="当前暂无主题，点击右上角「+ 创建主题」即可创建">
+        <el-table-column prop="topic" label="主题名称" min-width="160">
           <template #default="{ row }">
-            <el-tag effect="dark" type="primary" class="mono">{{ row.topic }}</el-tag>
+            <span class="status-pill pill-accent mono">{{ row.topic }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="subscribers" label="订阅者数" width="96" />
-        <el-table-column prop="messages" label="广播消息数" width="104" />
-        <el-table-column prop="last_published" label="最近发布时间" min-width="165" class-name="mono">
+        <el-table-column prop="subscribers" label="订阅者数" width="100" class-name="tabular" />
+        <el-table-column prop="messages" label="广播消息数" width="110" class-name="tabular" />
+        <el-table-column prop="last_published" label="最近发布时间" min-width="175" class-name="mono tabular">
           <template #default="{ row }">{{ row.last_published || '-' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="175">
+        <el-table-column label="操作" width="165">
           <template #default="{ row }">
-            <el-button size="small" type="success" plain @click="openPublish(row.topic)">发布</el-button>
+            <el-button size="small" type="primary" plain @click="openPublish(row.topic)">发布</el-button>
             <el-button size="small" type="danger" plain @click="handleDeleteTopic(row.topic)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </section>
 
-    <!-- 多客户端同屏实时监控卡片 -->
-    <div style="margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 18px;">
-      <span style="font-size: 15px; font-weight: 600;">订阅客户端同屏实时监控面板（点击主题标签即可订阅 / 退订）</span>
-      <span style="font-size: 12px; color: #64748b;">演示建议：让前两个客户端订阅同一主题、第三个不订阅，广播即可同屏对比</span>
-    </div>
+    <!-- 多客户端同屏实时监控面板 -->
+    <section aria-labelledby="clients-heading">
+      <div class="section-bar">
+        <div>
+          <h2 id="clients-heading" class="panel-title">订阅客户端同屏实时监控面板</h2>
+          <p class="panel-sub">点击主题标签即可订阅 / 退订；建议让前两个客户端订阅同一主题、第三个不订阅，以便同屏对比推送</p>
+        </div>
+      </div>
 
-    <el-empty v-if="!clients.length" description="未检测到在线订阅客户端 (19001~19003)，请先运行 scripts/start_topic_clients.sh" />
+      <div v-if="!clients.length" class="panel panel-body">
+        <el-empty description="未检测到在线订阅客户端 (19001~19003)，请先运行 scripts/start_topic_clients.sh" />
+      </div>
 
-    <el-row v-else :gutter="16" style="margin-bottom: 18px;">
-      <el-col v-for="c in clients" :key="c.port" :xs="24" :md="12" :lg="8" style="margin-bottom: 12px;">
-        <el-card shadow="never" class="client-card">
-          <template #header>
-            <div class="card-header-flex">
-              <div>
-                <b style="font-size: 15px;">{{ c.name }}</b>
-                <span class="mono" style="font-size: 12px; color: #64748b; margin-left: 6px;">:{{ c.port }}</span>
+      <div v-else class="clients-grid">
+        <article v-for="c in clients" :key="c.port" class="panel client-panel">
+          <div class="panel-header">
+            <div class="client-head-id">
+              <strong class="client-name">{{ c.name }}</strong>
+              <span class="mono tabular client-port">:{{ c.port }}</span>
+            </div>
+            <div class="client-head-badges">
+              <span class="status-pill" :class="c.online ? 'pill-ok' : 'pill-err'">
+                {{ c.online ? '● 已连接' : '✕ 离线' }}
+              </span>
+              <span class="sync-pill tabular">收 {{ c.messages }} 条</span>
+            </div>
+          </div>
+
+          <div class="panel-body client-body">
+            <div class="sub-manage-block">
+              <div class="sub-block-label">快速订阅管理：</div>
+              <div v-if="!topics.length" class="empty-hint">请先创建一个全局主题</div>
+              <div v-else class="sub-tags-wrap">
+                <el-check-tag
+                  v-for="t in topics"
+                  :key="t.topic"
+                  :checked="isSubscribed(c.port, t.topic)"
+                  @change="toggleSubscription(c, t.topic)"
+                >
+                  {{ isSubscribed(c.port, t.topic) ? '✓ ' : '+ ' }}{{ t.topic }}
+                </el-check-tag>
               </div>
-              <el-space>
-                <el-tag :type="c.online ? 'success' : 'danger'" size="small">
-                  {{ c.online ? '已连接' : '离线' }}
-                </el-tag>
-                <el-tag type="info" size="small">收 {{ c.messages }} 条</el-tag>
-              </el-space>
             </div>
-          </template>
 
-          <div style="margin-bottom: 12px;">
-            <div style="font-size: 12px; color: #64748b; margin-bottom: 6px;">快速订阅管理：</div>
-            <div v-if="!topics.length" style="font-size: 12px; color: #94a3b8;">请先创建一个全局主题</div>
-            <el-space v-else wrap>
-              <el-check-tag
-                v-for="t in topics"
-                :key="t.topic"
-                :checked="isSubscribed(c.port, t.topic)"
-                @change="toggleSubscription(c, t.topic)"
-              >
-                {{ isSubscribed(c.port, t.topic) ? '✓ ' : '+ ' }}{{ t.topic }}
-              </el-check-tag>
-            </el-space>
-          </div>
-
-          <div class="msg-box-head">
-            <span>实时消息接收流</span>
-            <el-button link size="small" type="info" @click="clearClientMsgs(c)">清空</el-button>
-          </div>
-          <div class="msg-feed">
-            <div v-if="!(clientState[c.port]?.messages?.length)" class="msg-empty">
-              暂无收到推送消息
+            <div class="msg-box-head">
+              <span>实时消息接收流</span>
+              <el-button link size="small" type="info" @click="clearClientMsgs(c)">清空</el-button>
             </div>
-            <div v-for="m in clientState[c.port]?.messages || []" :key="m.id || `${m.time}-${m.message}`" class="msg-item">
-              <div class="msg-meta">
-                <el-tag size="small" type="warning" effect="light" class="mono">{{ m.topic }}</el-tag>
-                <span class="mono">{{ m.time }}</span>
+            <div class="msg-feed">
+              <div v-if="!(clientState[c.port]?.messages?.length)" class="msg-empty">
+                暂无收到推送消息
               </div>
-              <div class="msg-body">{{ m.message }}</div>
+              <div v-for="m in clientState[c.port]?.messages || []" :key="m.id || `${m.time}-${m.message}`" class="msg-item">
+                <div class="msg-meta">
+                  <span class="status-pill pill-accent mono">{{ m.topic }}</span>
+                  <span class="mono tabular">{{ m.time }}</span>
+                </div>
+                <div class="msg-body">{{ m.message }}</div>
+              </div>
             </div>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
+        </article>
+      </div>
+    </section>
 
     <!-- 主题操作事件流 -->
-    <el-card shadow="never" class="card-panel">
-      <template #header>
-        <span class="card-title">主题操作全局事件流</span>
-      </template>
+    <section class="panel" aria-labelledby="topic-events-heading">
+      <div class="panel-header">
+        <h2 id="topic-events-heading" class="panel-title">主题操作全局事件流</h2>
+        <span class="sync-pill">{{ topicSource.includes('mysql') ? 'MySQL' : '内存' }}</span>
+      </div>
       <el-table :data="events" size="small" max-height="240" empty-text="暂无主题事件">
-        <el-table-column prop="created_at" label="时间" width="180" class-name="mono" />
+        <el-table-column prop="created_at" label="时间" width="180" class-name="mono tabular" />
         <el-table-column prop="topic" label="主题" width="160" class-name="mono" />
         <el-table-column prop="type" label="动作" width="120">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.type === 'deleted' ? 'danger' : row.type === 'published' ? 'success' : 'primary'">
+            <span
+              class="status-pill"
+              :class="row.type === 'deleted' ? 'pill-err' : row.type === 'published' ? 'pill-ok' : 'pill-accent'"
+            >
               {{ row.type }}
-            </el-tag>
+            </span>
           </template>
         </el-table-column>
         <el-table-column prop="data" label="详情" min-width="200" />
       </el-table>
-    </el-card>
+    </section>
 
     <!-- 创建主题对话框 -->
     <el-dialog v-model="createVisible" title="创建新主题" width="400px">
@@ -346,59 +367,146 @@ async function clearClientMsgs(client) {
       </el-form>
       <template #footer>
         <el-button @click="publishVisible = false">取消</el-button>
-        <el-button type="success" :loading="busy" @click="handlePublish">立即广播发送</el-button>
+        <el-button type="primary" :loading="busy" @click="handlePublish">立即广播发送</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <style scoped>
-.client-card {
-  border-radius: 10px !important;
-  border: 1px solid #e2e8f0 !important;
+.section-bar {
+  margin-block-end: 0.75rem;
 }
+
+.clients-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.client-head-id {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+}
+
+.client-name {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.client-port {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.client-head-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.sub-manage-block {
+  margin-block-end: 0.875rem;
+}
+
+.sub-block-label {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-block-end: 0.375rem;
+}
+
+.empty-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.sub-tags-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.sub-tags-wrap :deep(.el-check-tag) {
+  font-size: 0.75rem;
+  font-weight: 500;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.sub-tags-wrap :deep(.el-check-tag.is-checked) {
+  background: var(--accent-soft);
+  border-color: #a8c7fa;
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
 .msg-box-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12px;
-  color: #64748b;
-  margin-bottom: 6px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-block-end: 0.375rem;
 }
+
 .msg-feed {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  height: 200px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  height: 12.5rem;
   overflow-y: auto;
-  padding: 8px;
+  padding: 0.5rem;
 }
+
 .msg-empty {
   height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  color: #94a3b8;
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }
+
 .msg-item {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 8px 10px;
-  margin-bottom: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.625rem;
+  margin-block-end: 0.5rem;
 }
+
+.msg-item:last-child {
+  margin-block-end: 0;
+}
+
 .msg-meta {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 11px;
-  color: #94a3b8;
-  margin-bottom: 4px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-block-end: 0.25rem;
 }
+
 .msg-body {
-  font-size: 13px;
-  color: #0f172a;
+  font-size: 0.8125rem;
+  color: var(--text-primary);
   word-break: break-word;
+}
+
+@media (max-width: 1120px) {
+  .clients-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .clients-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

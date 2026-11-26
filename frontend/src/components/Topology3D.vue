@@ -32,11 +32,11 @@ function makeLabelSprite(title, subtitle, accentColor, dimmed = false) {
   const ctx = canvas.getContext('2d')
   ctx.scale(dpr, dpr)
 
-  // 圆角卡片背景（白底科研风，高对比度）
+  // 圆角卡片背景（Google Console 极简白底高对比度）
   const r = 10
-  ctx.fillStyle = dimmed ? 'rgba(248, 250, 252, 0.82)' : 'rgba(255, 255, 255, 0.96)'
+  ctx.fillStyle = dimmed ? 'rgba(245, 247, 251, 0.88)' : 'rgba(255, 255, 255, 0.97)'
   ctx.strokeStyle = accentColor
-  ctx.lineWidth = dimmed ? 1.5 : 2.5
+  ctx.lineWidth = dimmed ? 1.5 : 2.2
   ctx.beginPath()
   ctx.roundRect(4, 4, w - 8, h - 8, r)
   ctx.fill()
@@ -45,22 +45,22 @@ function makeLabelSprite(title, subtitle, accentColor, dimmed = false) {
   // 左侧色条
   ctx.fillStyle = accentColor
   ctx.beginPath()
-  ctx.roundRect(4, 4, 7, h - 8, [r, 0, 0, r])
+  ctx.roundRect(4, 4, 6, h - 8, [r, 0, 0, r])
   ctx.fill()
 
-  ctx.fillStyle = dimmed ? '#64748b' : '#0f172a'
-  ctx.font = 'bold 16px "PingFang SC", "Microsoft YaHei", sans-serif'
-  ctx.fillText(title, 20, 32)
+  ctx.fillStyle = dimmed ? '#5a5f66' : '#1a1c1e'
+  ctx.font = '600 15px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+  ctx.fillText(title, 18, 32)
 
-  ctx.fillStyle = '#475569'
-  ctx.font = '13px ui-monospace, Menlo, Consolas, monospace'
-  ctx.fillText(subtitle, 20, 56)
+  ctx.fillStyle = '#444746'
+  ctx.font = '12.5px ui-monospace, Menlo, Consolas, monospace'
+  ctx.fillText(subtitle, 18, 55)
 
   const tex = new THREE.CanvasTexture(canvas)
   tex.needsUpdate = true
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false })
   const sprite = new THREE.Sprite(mat)
-  sprite.scale.set(4.3, 1.26, 1)
+  sprite.scale.set(3.55, 1.04, 1)
   return sprite
 }
 
@@ -69,22 +69,21 @@ function addNodeMesh(pos, colorHex, radius, title, subtitle, dimmed = false) {
   const mat = new THREE.MeshStandardMaterial({
     color: colorHex,
     roughness: 0.25,
-    metalness: 0.15,
+    metalness: 0.12,
     transparent: dimmed,
-    opacity: dimmed ? 0.38 : 0.96
+    opacity: dimmed ? 0.42 : 0.96
   })
   const mesh = new THREE.Mesh(geo, mat)
   mesh.position.copy(pos)
   graphGroup.add(mesh)
 
-  // 外圈光环
   if (!dimmed) {
     const ringGeo = new THREE.RingGeometry(radius * 1.18, radius * 1.38, 32)
     const ringMat = new THREE.MeshBasicMaterial({
       color: colorHex,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.32
+      opacity: 0.28
     })
     const ring = new THREE.Mesh(ringGeo, ringMat)
     ring.position.copy(pos)
@@ -138,41 +137,40 @@ function rebuildGraph() {
   disposeGroup(graphGroup)
   particles = []
 
-  // 三层清晰立体架构坐标
   const gatewayPos = new THREE.Vector3(0, 5.4, 0)
   const registryPos = new THREE.Vector3(-4.2, 1.4, 0)
   const topicPos = new THREE.Vector3(5.2, 1.4, 0)
 
-  addNodeMesh(gatewayPos, 0x6366f1, 0.72, 'Web 控制台 & 压测引擎', '127.0.0.1:8082 (HTTP)', false)
-  addNodeMesh(registryPos, 0x2563eb, 0.85, 'RegisterServer 注册中心', '127.0.0.1:8081 (TCP)', false)
+  addNodeMesh(gatewayPos, 0x0b57d0, 0.72, 'Web 控制台 & 压测引擎', '127.0.0.1:8082 (HTTP)', false)
+  addNodeMesh(registryPos, 0x0842a0, 0.85, 'RegisterServer 注册中心', '127.0.0.1:8081 (TCP)', false)
   const tsOnline = Boolean(props.topicServer?.online)
   addNodeMesh(
     topicPos,
-    tsOnline ? 0x0ea5e9 : 0x94a3b8,
+    tsOnline ? 0x0284c7 : 0x8e96a4,
     0.78,
     'TopicServer 主题中心',
     tsOnline ? `:18086 · ${props.topicServer.topic_count || 0} 主题` : ':18086 (未启动)',
     !tsOnline
   )
 
-  addCurvedLink(gatewayPos, registryPos, 0x6366f1, true, false)
-  addCurvedLink(gatewayPos, topicPos, 0x0ea5e9, tsOnline, !tsOnline)
+  addCurvedLink(gatewayPos, registryPos, 0x0b57d0, true, false)
+  addCurvedLink(gatewayPos, topicPos, tsOnline ? 0x0284c7 : 0x8e96a4, tsOnline, !tsOnline)
 
   // 下层左侧：RPC 集群节点弧形排布
   const visibleNodes = props.nodes.filter(n => props.showStandby || n.online)
   const count = visibleNodes.length
-  const radius = Math.max(4.6, Math.min(6.4, count * 0.85))
+  const radius = Math.max(5.2, Math.min(7.2, count * 0.92))
   visibleNodes.forEach((n, idx) => {
     const angle = count === 1
       ? Math.PI / 2
-      : (-Math.PI * 0.35) + (idx / Math.max(1, count - 1)) * (Math.PI * 1.15)
-    const x = registryPos.x + Math.cos(angle) * radius * 0.92
-    const z = Math.sin(angle) * radius * 0.72
+      : (-Math.PI * 0.55) + (idx / Math.max(1, count - 1)) * (Math.PI * 1.4)
+    const x = registryPos.x + Math.cos(angle) * radius * 0.95
+    const z = Math.sin(angle) * radius * 0.82
     const pos = new THREE.Vector3(x, -3.0, z)
 
     const isOnline = Boolean(n.online)
     const mode = n.fault_mode || 'normal'
-    const color = !isOnline ? 0x94a3b8 : mode === 'failing' ? 0xef4444 : mode === 'slow' ? 0xf59e0b : 0x10b981
+    const color = !isOnline ? 0x8e96a4 : mode === 'failing' ? 0xb3261e : mode === 'slow' ? 0xc57600 : 0x137333
     const statusTag = !isOnline
       ? '备用/离线'
       : mode === 'failing'
@@ -191,7 +189,7 @@ function rebuildGraph() {
     const offset = tclients.length === 1 ? 0 : (idx / span - 0.5) * 5.2
     const pos = new THREE.Vector3(topicPos.x + 1.4, -3.0, offset)
     const cOnline = Boolean(c.online)
-    const color = cOnline ? 0xf59e0b : 0x94a3b8
+    const color = cOnline ? 0x0284c7 : 0x8e96a4
     addNodeMesh(pos, color, 0.48, c.name, `:${c.port} · 收 ${c.messages} 条`, !cOnline)
     addCurvedLink(topicPos, pos, color, cOnline && tsOnline, !(cOnline && tsOnline))
   })
@@ -199,8 +197,8 @@ function rebuildGraph() {
 
 function resetCamera() {
   if (!camera || !controls) return
-  camera.position.set(1.5, 7.2, 18.5)
-  controls.target.set(0.4, 0.5, 0)
+  camera.position.set(1.8, 8.8, 22.0)
+  controls.target.set(0.4, 0.4, 0)
   controls.update()
 }
 
@@ -211,10 +209,10 @@ function initScene() {
   const height = el.clientHeight || 440
 
   scene = new THREE.Scene()
-  scene.background = new THREE.Color(0xf8fafc)
+  scene.background = new THREE.Color(0xf8fafd)
 
   camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200)
-  camera.position.set(1.5, 7.2, 18.5)
+  camera.position.set(1.8, 8.8, 22.0)
 
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
@@ -230,14 +228,12 @@ function initScene() {
   controls.autoRotate = autoRotate.value
   controls.autoRotateSpeed = 0.65
 
-  // 柔和科研工作室光照
-  scene.add(new THREE.AmbientLight(0xffffff, 0.85))
-  const dirLight = new THREE.DirectionalLight(0xffffff, 0.75)
+  scene.add(new THREE.AmbientLight(0xffffff, 0.88))
+  const dirLight = new THREE.DirectionalLight(0xffffff, 0.72)
   dirLight.position.set(10, 18, 12)
   scene.add(dirLight)
 
-  // 底部辅助网格面增强 3D 空间纵深感
-  const grid = new THREE.GridHelper(28, 28, 0xcbd5e1, 0xe2e8f0)
+  const grid = new THREE.GridHelper(28, 28, 0xc2cad6, 0xe8ecf2)
   grid.position.y = -4.2
   scene.add(grid)
 
@@ -294,7 +290,7 @@ onUnmounted(() => {
   <div class="topo3d-wrap">
     <div ref="mountEl" class="topo3d-canvas"></div>
     <div class="topo3d-toolbar">
-      <el-tag size="small" effect="plain" type="info">左键旋转 · 滚轮缩放 · 右键平移</el-tag>
+      <span class="topo3d-hint">左键旋转 · 滚轮缩放 · 右键平移</span>
       <el-switch v-model="autoRotate" size="small" active-text="自动旋转" />
       <el-button size="small" @click="resetCamera">重置视角</el-button>
     </div>
@@ -306,26 +302,31 @@ onUnmounted(() => {
   position: relative;
   width: 100%;
   height: 460px;
-  border-radius: 8px;
   overflow: hidden;
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
+  background: var(--bg-canvas);
 }
+
 .topo3d-canvas {
   width: 100%;
   height: 100%;
 }
+
 .topo3d-toolbar {
   position: absolute;
-  bottom: 12px;
-  left: 12px;
+  bottom: 0.75rem;
+  left: 0.75rem;
   display: flex;
   align-items: center;
-  gap: 10px;
-  background: rgba(255, 255, 255, 0.92);
-  padding: 6px 12px;
-  border-radius: 8px;
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  gap: 0.75rem;
+  background: rgba(255, 255, 255, 0.94);
+  padding: 0.375rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-raised);
+}
+
+.topo3d-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }
 </style>

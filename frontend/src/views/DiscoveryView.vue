@@ -72,10 +72,12 @@ async function toggleNode(node) {
 onMounted(() => {
   refresh()
   timer = setInterval(refresh, 3000)
+  window.addEventListener('servicebus:refresh', refresh)
 })
 
 onUnmounted(() => {
   clearInterval(timer)
+  window.removeEventListener('servicebus:refresh', refresh)
 })
 
 const groupedMethods = computed(() => {
@@ -126,67 +128,74 @@ function ttlRemainingText(row) {
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
+  <div class="page-container">
+    <header class="page-header">
       <div>
-        <h1 class="page-title">服务注册与发现治理</h1>
-        <p class="page-subtitle">实时活连接集群、备用节点动态上下线扩缩容、30s/90s 心跳保活与持久化审计</p>
+        <h1 class="page-title">服务注册与发现</h1>
+        <p class="page-subtitle">实时活连接集群、备用节点动态扩缩容、30s/90s 心跳保活监测与持久化审计。</p>
       </div>
-      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-        <el-input v-model="methodFilter" placeholder="搜索方法名 (如 add / calc_order)" clearable style="width: 230px;" />
+      <div class="page-actions">
+        <el-input
+          v-model="methodFilter"
+          placeholder="搜索服务方法名..."
+          clearable
+          style="width: 15rem;"
+        />
         <el-button type="primary" :loading="loading" @click="refresh">刷新数据</el-button>
       </div>
-    </div>
+    </header>
 
-    <el-alert v-if="error" :title="`连接异常：${error}`" type="error" show-icon style="margin-bottom: 16px;" />
+    <el-alert v-if="error" :title="`连接异常：${error}`" type="error" show-icon />
 
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">可发现服务方法</div>
-        <div class="kpi-value">{{ groupedMethods.length }}</div>
-        <div class="kpi-desc">去重后在线方法数量</div>
+    <!-- 四格集成指标带 -->
+    <section class="panel kpi-strip" aria-label="注册发现核心指标">
+      <div class="kpi-cell">
+        <span class="kpi-label">可发现服务方法</span>
+        <span class="kpi-value">{{ groupedMethods.length }}</span>
+        <span class="kpi-meta">去重后在线方法数量</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">在线节点 / 节点池</div>
-        <div class="kpi-value">{{ uniqueNodesCount }} / {{ nodes.length || uniqueNodesCount }}</div>
-        <div class="kpi-desc">含 {{ nodes.filter(x => !x.online && x.managed).length }} 个待命备用节点</div>
+      <div class="kpi-cell">
+        <span class="kpi-label">在线节点 / 节点池</span>
+        <span class="kpi-value">{{ uniqueNodesCount }} / {{ nodes.length || uniqueNodesCount }}</span>
+        <span class="kpi-meta tabular">含 {{ nodes.filter(x => !x.online && x.managed).length }} 个待命备用节点</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">心跳超时阈值</div>
-        <div class="kpi-value">{{ healthTimeout }} s</div>
-        <div class="kpi-desc">客户端每 30s 自动发送保活心跳</div>
+      <div class="kpi-cell">
+        <span class="kpi-label">心跳超时阈值</span>
+        <span class="kpi-value">{{ healthTimeout }} s</span>
+        <span class="kpi-meta">客户端每 30s 自动发送保活心跳</span>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">历史注册记录</div>
-        <div class="kpi-value">{{ services.length }}</div>
-        <div class="kpi-desc">{{ serviceSource === 'not_configured' ? '内存模式' : 'MySQL service_providers 表' }}</div>
+      <div class="kpi-cell">
+        <span class="kpi-label">历史注册记录</span>
+        <span class="kpi-value">{{ services.length }}</span>
+        <span class="kpi-meta">{{ serviceSource === 'not_configured' ? '内存模式' : 'MySQL service_providers 表' }}</span>
       </div>
-    </div>
+    </section>
 
     <!-- 节点池动态上下线控制台 -->
-    <el-card v-if="nodes.length" shadow="never" class="card-panel">
-      <template #header>
-        <div class="card-header-flex">
-          <span class="card-title">服务节点池动态扩缩容管理（界面一键上下线 · 与终端 scripts/node_ctl.sh 实时同步）</span>
-          <el-tag size="small" type="info" class="mono">外部任意新节点连 :8081 注册后也会自动纳入</el-tag>
+    <section v-if="nodes.length" class="panel" aria-labelledby="pool-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="pool-heading" class="panel-title">服务节点池动态扩缩容管理</h2>
+          <p class="panel-sub">界面一键上下线 · 与终端 scripts/node_ctl.sh 实时同步</p>
         </div>
-      </template>
+        <span class="mono sync-pill">外部节点连 :8081 自动纳入</span>
+      </div>
       <el-table :data="nodes" size="small" stripe>
-        <el-table-column label="节点地址" width="150" class-name="mono">
-          <template #default="{ row }"><b>{{ row.host }}:{{ row.port }}</b></template>
+        <el-table-column label="节点地址" width="160" class-name="mono tabular">
+          <template #default="{ row }"><strong>{{ row.host }}:{{ row.port }}</strong></template>
         </el-table-column>
         <el-table-column prop="label" label="节点角色" min-width="180" />
-        <el-table-column label="状态" width="105">
+        <el-table-column label="状态" width="120">
           <template #default="{ row }">
-            <el-tag :type="row.online ? 'success' : 'info'" size="small">
+            <span class="status-pill" :class="row.online ? 'pill-ok' : 'pill-idle'">
               {{ row.online ? '● 在线运行' : '○ 备用离线' }}
-            </el-tag>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column label="承载方法数" width="105">
+        <el-table-column label="承载方法数" width="110" class-name="tabular">
           <template #default="{ row }">{{ row.online ? `${row.method_count} 个` : '-' }}</template>
         </el-table-column>
-        <el-table-column label="PID" width="85" class-name="mono">
+        <el-table-column label="PID" width="90" class-name="mono tabular">
           <template #default="{ row }">{{ row.pid || '-' }}</template>
         </el-table-column>
         <el-table-column label="动态操作" width="130">
@@ -195,150 +204,200 @@ function ttlRemainingText(row) {
               v-if="row.managed"
               size="small"
               :type="row.online ? 'danger' : 'primary'"
-              plain
+              :plain="row.online"
               :loading="nodeBusyPort === row.port"
               @click="toggleNode(row)"
             >
               {{ row.online ? '下线节点' : '上线节点' }}
             </el-button>
-            <el-tag v-else size="small" type="warning">外部进程</el-tag>
+            <span v-else class="status-pill pill-warn">外部进程</span>
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </section>
 
-    <el-card shadow="never" class="card-panel">
-      <template #header>
-        <div class="card-header-flex">
-          <span class="card-title">实时服务发现集群视图（按方法聚合）</span>
-          <el-tag v-if="updated" type="info" size="small">每 3 秒自动同步 · {{ updated }}</el-tag>
+    <!-- 实时服务发现集群视图 -->
+    <section class="panel" aria-labelledby="discovery-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="discovery-heading" class="panel-title">实时服务发现集群视图（按方法聚合）</h2>
+          <p class="panel-sub">展示当前注册中心内存路由表中的可用服务契约与实例副本</p>
         </div>
-      </template>
+        <span v-if="updated" class="sync-pill mono">每 3 秒自动同步 · {{ updated }}</span>
+      </div>
       <el-table :data="groupedMethods" stripe empty-text="暂无在线可发现服务，请点击上方按钮上线服务节点">
-        <el-table-column prop="method" label="服务方法名" width="190">
-          <template #default="{ row }"><b class="mono">{{ row.method }}</b></template>
-        </el-table-column>
-        <el-table-column label="副本数" width="95">
+        <el-table-column prop="method" label="服务方法名" width="210">
           <template #default="{ row }">
-            <el-tag type="primary" effect="light">{{ row.count }} 副本</el-tag>
+            <span class="mono method-name">{{ row.method }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="在线提供者节点地址">
+        <el-table-column label="副本数" width="105">
           <template #default="{ row }">
-            <el-space wrap>
-              <el-tag v-for="host in row.hosts" :key="host" type="success" effect="plain" class="mono">
+            <span class="status-pill pill-accent tabular">{{ row.count }} 副本</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="在线提供者节点地址" min-width="260">
+          <template #default="{ row }">
+            <div class="provider-list">
+              <span v-for="host in row.hosts" :key="host" class="status-pill pill-ok mono tabular">
                 ● {{ host }}
-              </el-tag>
-            </el-space>
+              </span>
+            </div>
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </section>
 
-    <el-card shadow="never" class="card-panel">
-      <template #header>
-        <div class="card-header-flex">
-          <div>
-            <span class="card-title">心跳监测与节点健康度</span>
-            <span style="font-size: 12px; color: #64748b; margin-left: 10px;">
-              超过 {{ healthTimeout }} 秒无心跳将自动从上方“实时服务发现”剔除，此处仅留存断线/超时记录
-            </span>
-          </div>
-          <el-radio-group v-model="healthFilter" size="small">
-            <el-radio-button value="healthy">仅看健康在线 ({{ healthyCount }})</el-radio-button>
-            <el-radio-button value="all">全部含断线记录 ({{ healthyCount + offlineHealthCount }})</el-radio-button>
-          </el-radio-group>
+    <!-- 心跳监测与节点健康度 -->
+    <section class="panel" aria-labelledby="health-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="health-heading" class="panel-title">心跳监测与节点健康度</h2>
+          <p class="panel-sub">超过 {{ healthTimeout }} 秒无心跳将自动从上方「实时服务发现」剔除，此处留存断线/超时记录</p>
         </div>
-      </template>
+        <el-radio-group v-model="healthFilter" size="small">
+          <el-radio-button value="healthy">仅看健康在线 ({{ healthyCount }})</el-radio-button>
+          <el-radio-button value="all">全部含断线记录 ({{ healthyCount + offlineHealthCount }})</el-radio-button>
+        </el-radio-group>
+      </div>
       <el-table :data="filteredHealth" size="small" max-height="290" empty-text="暂无心跳检测记录">
         <el-table-column prop="method" label="服务方法" min-width="140" class-name="mono" />
-        <el-table-column label="节点地址" width="155" class-name="mono">
+        <el-table-column label="节点地址" width="155" class-name="mono tabular">
           <template #default="{ row }">{{ row.host }}:{{ row.port }}</template>
         </el-table-column>
-        <el-table-column label="最近心跳" width="100">
+        <el-table-column label="最近心跳" width="105" class-name="tabular">
           <template #default="{ row }">
             {{ row.last_seen_ms < 1000 ? '刚刚' : `${Math.floor(row.last_seen_ms / 1000)} 秒前` }}
           </template>
         </el-table-column>
-        <el-table-column label="保活余量" min-width="160">
+        <el-table-column label="保活余量" min-width="175">
           <template #default="{ row }">
-            <div style="display: flex; align-items: center; gap: 8px;">
+            <div class="ttl-cell">
               <el-progress
                 style="flex: 1;"
                 :percentage="row.status === 'healthy' ? heartbeatPercent(row.last_seen_ms) : 0"
-                :status="row.status === 'healthy' ? 'success' : 'exception'"
+                :color="row.status === 'healthy' ? '#137333' : '#b3261e'"
                 :show-text="false"
-                :stroke-width="8"
+                :stroke-width="7"
               />
-              <span class="mono" style="font-size: 11px; color: #475569; min-width: 58px;">{{ ttlRemainingText(row) }}</span>
+              <span class="mono tabular ttl-text">{{ ttlRemainingText(row) }}</span>
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="96">
+        <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="row.status === 'healthy' ? 'success' : row.status === 'timeout' ? 'warning' : 'danger'" size="small">
-              {{ row.status === 'healthy' ? '健康在线' : row.status === 'timeout' ? '心跳超时' : '已断开' }}
-            </el-tag>
+            <span
+              class="status-pill"
+              :class="row.status === 'healthy' ? 'pill-ok' : row.status === 'timeout' ? 'pill-warn' : 'pill-err'"
+            >
+              {{ row.status === 'healthy' ? '● 健康在线' : row.status === 'timeout' ? '▲ 心跳超时' : '✕ 已断开' }}
+            </span>
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </section>
 
-    <el-row :gutter="16">
-      <el-col :xs="24" :lg="13">
-        <el-card shadow="never" class="card-panel">
-          <template #header>
-            <div class="card-header-flex">
-              <span class="card-title">节点持久化注册历史</span>
-              <el-radio-group v-model="statusFilter" size="small">
-                <el-radio-button value="all">全部</el-radio-button>
-                <el-radio-button value="online">在线</el-radio-button>
-                <el-radio-button value="offline">离线</el-radio-button>
-              </el-radio-group>
-            </div>
-          </template>
-          <el-table :data="filteredHistory" size="small" max-height="300" empty-text="暂无持久化注册历史">
-            <el-table-column prop="method" label="方法" min-width="130" class-name="mono" />
-            <el-table-column prop="host" label="IP" width="115" class-name="mono" />
-            <el-table-column prop="port" label="端口" width="72" class-name="mono" />
-            <el-table-column label="记录状态" width="84">
-              <template #default="{ row }">
-                <el-tag :type="row.status === 'online' ? 'success' : 'info'" size="small">
-                  {{ row.status === 'online' ? '在线' : '离线' }}
-                </el-tag>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-      </el-col>
+    <!-- 持久化注册历史与事件时间轴 -->
+    <div class="discovery-bottom-grid">
+      <section class="panel" aria-labelledby="history-heading">
+        <div class="panel-header">
+          <h2 id="history-heading" class="panel-title">节点持久化注册历史</h2>
+          <el-radio-group v-model="statusFilter" size="small">
+            <el-radio-button value="all">全部</el-radio-button>
+            <el-radio-button value="online">在线</el-radio-button>
+            <el-radio-button value="offline">离线</el-radio-button>
+          </el-radio-group>
+        </div>
+        <el-table :data="filteredHistory" size="small" max-height="300" empty-text="暂无持久化注册历史">
+          <el-table-column prop="method" label="方法" min-width="130" class-name="mono" />
+          <el-table-column prop="host" label="IP" width="115" class-name="mono tabular" />
+          <el-table-column prop="port" label="端口" width="72" class-name="mono tabular" />
+          <el-table-column label="记录状态" width="90">
+            <template #default="{ row }">
+              <span class="status-pill" :class="row.status === 'online' ? 'pill-ok' : 'pill-idle'">
+                {{ row.status === 'online' ? '● 在线' : '○ 离线' }}
+              </span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
 
-      <el-col :xs="24" :lg="11">
-        <el-card shadow="never" class="card-panel">
-          <template #header>
-            <div class="card-header-flex">
-              <span class="card-title">节点上下线事件时间轴</span>
-              <el-tag size="small" type="info">{{ eventSource === 'not_configured' ? '内存' : 'MySQL' }}</el-tag>
-            </div>
-          </template>
-          <div style="max-height: 300px; overflow-y: auto; padding: 4px 8px;">
-            <el-empty v-if="!events.length" description="暂无上下线事件" :image-size="60" />
-            <el-timeline v-else>
-              <el-timeline-item
-                v-for="ev in events.slice(0, 20)"
-                :key="ev.id"
-                :timestamp="ev.occurred_at"
-                :type="ev.type === 'online' ? 'success' : 'danger'"
-                placement="top"
-              >
-                <span class="mono"><b>{{ ev.method }}</b> @ {{ ev.host }}:{{ ev.port }}</span>
-                <el-tag :type="ev.type === 'online' ? 'success' : 'danger'" size="small" style="margin-left: 8px;">
-                  {{ ev.type === 'online' ? '上线' : '下线' }}
-                </el-tag>
-              </el-timeline-item>
-            </el-timeline>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
+      <section class="panel" aria-labelledby="timeline-heading">
+        <div class="panel-header">
+          <h2 id="timeline-heading" class="panel-title">节点上下线事件时间轴</h2>
+          <span class="sync-pill">{{ eventSource === 'not_configured' ? '内存' : 'MySQL' }}</span>
+        </div>
+        <div class="panel-body timeline-wrap">
+          <el-empty v-if="!events.length" description="暂无上下线事件" :image-size="60" />
+          <el-timeline v-else>
+            <el-timeline-item
+              v-for="ev in events.slice(0, 20)"
+              :key="ev.id"
+              :timestamp="ev.occurred_at"
+              :color="ev.type === 'online' ? '#137333' : '#b3261e'"
+              placement="top"
+            >
+              <div class="timeline-row">
+                <span class="mono tabular"><strong>{{ ev.method }}</strong> @ {{ ev.host }}:{{ ev.port }}</span>
+                <span class="status-pill" :class="ev.type === 'online' ? 'pill-ok' : 'pill-err'">
+                  {{ ev.type === 'online' ? '● 上线' : '✕ 下线' }}
+                </span>
+              </div>
+            </el-timeline-item>
+          </el-timeline>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.method-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.provider-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.ttl-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ttl-text {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  min-inline-size: 3.75rem;
+}
+
+.discovery-bottom-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 1.25rem;
+}
+
+.timeline-wrap {
+  max-block-size: 18.75rem;
+  overflow-y: auto;
+}
+
+.timeline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 1080px) {
+  .discovery-bottom-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

@@ -94,9 +94,9 @@ const flowElements = computed(() => {
       target: 'registry',
       label: '发现 / 压测',
       animated: true,
-      style: { stroke: '#6366f1', strokeWidth: 2 },
-      labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 },
-      labelStyle: { fill: '#4f46e5', fontSize: 11, fontWeight: 600 }
+      style: { stroke: '#0b57d0', strokeWidth: 1.8 },
+      labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+      labelStyle: { fill: '#0842a0', fontSize: 11, fontWeight: 600 }
     },
     {
       id: 'e-gw-topic',
@@ -104,9 +104,9 @@ const flowElements = computed(() => {
       target: 'topic-server',
       label: '主题控制',
       animated: tsOnline,
-      style: { stroke: tsOnline ? '#0ea5e9' : '#cbd5e1', strokeWidth: 2, strokeDasharray: tsOnline ? '' : '5 5' },
-      labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 },
-      labelStyle: { fill: '#0284c7', fontSize: 11, fontWeight: 600 }
+      style: { stroke: tsOnline ? '#0284c7' : '#c2cad6', strokeWidth: 1.8, strokeDasharray: tsOnline ? '' : '5 5' },
+      labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+      labelStyle: { fill: tsOnline ? '#0369a1' : '#5a5f66', fontSize: 11, fontWeight: 600 }
     }
   ]
 
@@ -138,8 +138,8 @@ const flowElements = computed(() => {
       target: id,
       animated: isOnline,
       style: {
-        stroke: !isOnline ? '#cbd5e1' : mode === 'failing' ? '#ef4444' : mode === 'slow' ? '#f59e0b' : '#10b981',
-        strokeWidth: isOnline ? 1.8 : 1.2,
+        stroke: !isOnline ? '#c2cad6' : mode === 'failing' ? '#b3261e' : mode === 'slow' ? '#c57600' : '#137333',
+        strokeWidth: isOnline ? 1.8 : 1.3,
         strokeDasharray: isOnline ? '' : '5 5'
       }
     })
@@ -168,9 +168,13 @@ const flowElements = computed(() => {
       target: id,
       label: idx === 0 ? 'Pub/Sub 推送' : '',
       animated: cOnline && tsOnline,
-      style: { stroke: cOnline ? '#f59e0b' : '#cbd5e1', strokeWidth: 1.8 },
-      labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 },
-      labelStyle: { fill: '#d97706', fontSize: 11 }
+      style: {
+        stroke: cOnline ? '#0284c7' : '#c2cad6',
+        strokeWidth: cOnline ? 1.8 : 1.3,
+        strokeDasharray: cOnline ? '' : '5 5'
+      },
+      labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+      labelStyle: { fill: '#0369a1', fontSize: 11, fontWeight: 600 }
     })
   })
 
@@ -188,10 +192,11 @@ watch([() => props.nodes.length, showStandby, viewMode], () => {
   <div>
     <div class="topo-switch-bar">
       <div class="topo-legend">
-        <span class="leg-item"><i class="leg-dot" style="background:#10b981"></i>正常在线</span>
-        <span class="leg-item"><i class="leg-dot" style="background:#f59e0b"></i>慢节点 / 订阅端</span>
-        <span class="leg-item"><i class="leg-dot" style="background:#ef4444"></i>故障节点</span>
-        <span class="leg-item"><i class="leg-dot" style="background:#94a3b8"></i>备用 / 离线</span>
+        <span class="leg-item"><i class="leg-dot" style="background: var(--status-ok)"></i>正常在线</span>
+        <span class="leg-item"><i class="leg-dot" style="background: #c57600"></i>慢节点</span>
+        <span class="leg-item"><i class="leg-dot" style="background: var(--status-err)"></i>故障节点</span>
+        <span class="leg-item"><i class="leg-dot" style="background: var(--accent-cyan)"></i>主题订阅端</span>
+        <span class="leg-item"><i class="leg-dot leg-dot-idle"></i>备用 / 离线</span>
       </div>
       <div class="topo-actions">
         <el-checkbox v-model="showStandby" size="small">显示备用节点槽位 (8087~8090)</el-checkbox>
@@ -214,7 +219,7 @@ watch([() => props.nodes.length, showStandby, viewMode], () => {
         <template #node-card="nodeProps">
           <TopologyCardNode :data="nodeProps.data" />
         </template>
-        <Background pattern-color="#e2e8f0" :gap="20" />
+        <Background pattern-color="#d2d8e2" :gap="16" />
         <Controls position="bottom-left" />
       </VueFlow>
     </div>
@@ -235,40 +240,67 @@ watch([() => props.nodes.length, showStandby, viewMode], () => {
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 0.75rem;
+  padding: 0.6875rem 1.25rem;
+  border-block-end: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
 }
+
 .topo-legend {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 0.875rem;
   flex-wrap: wrap;
-  font-size: 12px;
-  color: #475569;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
 }
+
 .leg-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 0.375rem;
 }
+
 .leg-dot {
-  width: 9px;
-  height: 9px;
+  width: 0.5rem;
+  height: 0.5rem;
   border-radius: 50%;
   display: inline-block;
 }
+
+.leg-dot-idle {
+  border: 1.5px solid var(--border-control);
+  background: transparent;
+}
+
 .topo-actions {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 0.875rem;
   flex-wrap: wrap;
 }
+
 .topo2d-wrap {
   width: 100%;
   height: 460px;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  background: #ffffff;
+  background: var(--bg-subtle);
   overflow: hidden;
+}
+
+.topo2d-wrap :deep(.vue-flow__controls) {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-raised);
+  overflow: hidden;
+}
+
+.topo2d-wrap :deep(.vue-flow__controls-button) {
+  background: var(--bg-surface);
+  border-bottom-color: var(--border-hairline);
+  color: var(--text-secondary);
+}
+
+.topo2d-wrap :deep(.vue-flow__controls-button:hover) {
+  background: var(--bg-subtle);
 }
 </style>
