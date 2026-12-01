@@ -20,6 +20,7 @@ const viewMode = ref('2d') // '2d' | '3d' | 'principle'
 const layerFilter = ref('all') // 'all' | 'data' | 'control'
 const showStandby = ref(true)
 const selectedId = ref(null)
+const hoveredId = ref(null)
 const principleStep = ref('all') // 'all' | 'register' | 'discover' | 'rpc' | 'pubsub'
 
 const topo2dRef = ref(null)
@@ -30,7 +31,7 @@ onMounted(() => {
   if (topo2dRef.value) {
     topoResizeObserver = new ResizeObserver(() => {
       if (viewMode.value === '2d') {
-        requestAnimationFrame(() => fitView({ padding: 0.12 }))
+        requestAnimationFrame(() => fitView({ padding: 0.08 }))
       }
     })
     topoResizeObserver.observe(topo2dRef.value)
@@ -44,9 +45,9 @@ onUnmounted(() => {
 const effectiveConsumers = computed(() => {
   if (props.consumers?.length) return props.consumers
   return [
-    { id: 'gateway-console', label: '控制台调试端', role: 'debug', total_calls: 0, method_count: 0, host_count: 0, cooling_count: 0, targets: [] },
-    { id: 'order-consumer', label: '订单业务消费端', role: 'service', total_calls: 0, method_count: 0, host_count: 0, cooling_count: 0, targets: [] },
-    { id: 'bench-runner', label: '高并发压测引擎', role: 'benchmark', total_calls: 0, method_count: 0, host_count: 0, cooling_count: 0, targets: [] }
+    { id: 'gateway-console', label: '控制台调用端', role: 'debug', total_calls: 0, method_count: 0, host_count: 0, cooling_count: 0, targets: [] },
+    { id: 'order-consumer', label: '订单业务调用端', role: 'service', total_calls: 0, method_count: 0, host_count: 0, cooling_count: 0, targets: [] },
+    { id: 'bench-runner', label: '压测引擎调用端', role: 'benchmark', total_calls: 0, method_count: 0, host_count: 0, cooling_count: 0, targets: [] }
   ]
 })
 
@@ -59,48 +60,48 @@ const flowElements = computed(() => {
   const showControl = layerFilter.value !== 'data'
   const showData = layerFilter.value !== 'control'
   const sel = selectedId.value
+  const focusId = selectedId.value || hoveredId.value
 
-  // 1. 组装节点初始定义（尚未标记 dimmed/selected）
+  // 1. 双枢纽向外发散排布（RPC 域居左中、Pub/Sub 域居右，保留宽通道）
   const rawNodes = []
 
-  // 控制平面中心（居中上方）
   rawNodes.push({
     id: 'registry',
     type: 'card',
-    position: { x: 350, y: 16 },
+    position: { x: 586, y: 12 },
     data: {
       role: 'registry',
       status: 'online',
-      title: 'RegisterServer 注册中心',
+      title: 'RegisterServer',
       subtitle: '127.0.0.1:8081 (TCP)',
-      badge: '控制面核心',
-      meta: `${props.nodes.filter(n => n.online).length} 活跃节点 · 30s/90s 心跳治理`
+      badge: '注册中心',
+      meta: `控制面核心 · ${props.nodes.filter(n => n.online).length} 活跃提供端`
     }
   })
 
   rawNodes.push({
     id: 'topic-server',
     type: 'card',
-    position: { x: 760, y: 16 },
+    position: { x: 1185, y: 318 },
     data: {
       role: 'topic',
       status: tsOnline ? 'online' : 'offline',
-      title: 'TopicServer 主题中心',
+      title: 'TopicServer',
       subtitle: '127.0.0.1:18086 (TCP)',
-      badge: tsOnline ? '在线' : '离线',
+      badge: tsOnline ? '主题中心' : '离线',
       meta: tsOnline
-        ? `${props.topicServer.topic_count || 0} 主题 · ${tclients.length} 订阅端`
+        ? `${props.topicServer.topic_count || 0} 主题 · ${tclients.length} 客户端`
         : '请启动 topic_server (:18086)'
     }
   })
 
-  // 左侧消费调用端（多消费者实例）
+  // 左翼：服务调用端（大行距外扩，与 RPC 节点保持 160px+ 数据走廊）
   consumers.forEach((c, idx) => {
     const hasCooling = (c.cooling_count || 0) > 0
     rawNodes.push({
       id: `consumer-${c.id}`,
       type: 'card',
-      position: { x: 16, y: 125 + idx * 124 },
+      position: { x: 16, y: 168 + idx * 172 },
       data: {
         role: 'consumer',
         status: hasCooling ? 'slow' : 'online',
@@ -108,13 +109,13 @@ const flowElements = computed(() => {
         subtitle: c.id,
         badge: hasCooling ? `${c.cooling_count} 隔离` : (c.total_calls > 0 ? '调用中' : '就绪'),
         meta: c.total_calls > 0
-          ? `已调用 ${c.total_calls} 次 · ${c.host_count} 目标节点`
+          ? `已调用 ${c.total_calls} 次 · ${c.host_count} 提供端`
           : '连接 :8081 待发现路由'
       }
     })
   })
 
-  // 中央 RPC 服务节点集群（2 列网格整齐排布）
+  // 中域：RPC 服务提供端（错位宽双列，留出 146px+ 控制通道；拆分长括号副标题防截断）
   visibleRpc.forEach((n, idx) => {
     const col = idx % 2
     const row = Math.floor(idx / 2)
@@ -123,28 +124,38 @@ const flowElements = computed(() => {
     const status = !isOnline ? 'offline' : mode === 'failing' ? 'failing' : mode === 'slow' ? 'slow' : 'online'
     const badge = !isOnline ? '备用' : mode === 'failing' ? `${n.fail_rate}%故障` : mode === 'slow' ? `+${n.delay_ms}ms` : '在线'
     const qpsInfo = isOnline && n.qps_60s > 0 ? ` · ${n.qps_60s.toFixed(0)} QPS` : ''
+    const rawLabel = n.label || `RPC 提供端 :${n.port}`
+    const matchRole = rawLabel.match(/^(.*?)\s*\((.*?)\)\s*$/)
+    const cleanTitle = (matchRole ? matchRole[1] : rawLabel).replace('备用扩容节点', '备用节点')
+    const roleTag = matchRole ? `${matchRole[2]} · ` : ''
     rawNodes.push({
       id: `rpc-${n.port}`,
       type: 'card',
-      position: { x: 325 + col * 235, y: 158 + row * 108 },
+      position: { x: col === 0 ? 390 : 785, y: (col === 0 ? 166 : 208) + row * 144 },
       data: {
         role: 'rpc',
         status,
-        title: n.label || `RPC 节点 :${n.port}`,
+        title: cleanTitle,
         subtitle: `127.0.0.1:${n.port}`,
         badge,
-        meta: isOnline ? `${n.method_count} 方法${qpsInfo}` : '备用槽位 · 可点击上线'
+        meta: isOnline ? `${roleTag}${n.method_count} 方法${qpsInfo}` : `${roleTag}备用槽位 · 可点击上线`
       }
     })
   })
 
-  // 右侧 Pub/Sub 订阅客户端
+  // 右翼：Pub/Sub 客户端沿 TopicServer 向右呈大扇区发散
+  const fanPos = [
+    { x: 1520, y: 120 },
+    { x: 1555, y: 318 },
+    { x: 1520, y: 516 }
+  ]
   tclients.forEach((c, idx) => {
     const cOnline = Boolean(c.online)
+    const pt = fanPos[idx] || { x: 1520, y: 120 + idx * 198 }
     rawNodes.push({
       id: `sub-${c.port}`,
       type: 'card',
-      position: { x: 825, y: 158 + idx * 108 },
+      position: pt,
       data: {
         role: 'client',
         status: cOnline ? 'online' : 'offline',
@@ -156,80 +167,86 @@ const flowElements = computed(() => {
     })
   })
 
-  // 2. 构建控制面与数据面有向边（使用正交端口避免缠绕）
+  // 2. 构建控制面与数据面连线（汇总聚焦时每侧仅留 1 个代表标签，绝不堆叠压卡）
   const rawEdges = []
 
   if (showControl) {
-    // RegisterServer -> Consumers (发现 / 上下线推送)
+    // RegisterServer -> Callers (仅 idx===0 走顶边留标签；其余走左外缘入口防穿过卡片缝隙)
     consumers.forEach((c, idx) => {
       const cid = `consumer-${c.id}`
-      const isFocusEdge = sel === 'registry' || sel === cid
+      const isFocusEdge = focusId === 'registry' || focusId === cid
+      const showLabel = (focusId === cid) || (focusId === 'registry' && idx === 0) || (!focusId && idx === 0)
       rawEdges.push({
         id: `ctrl-reg-${cid}`,
         source: 'registry',
         sourceHandle: 's-left',
         target: cid,
-        targetHandle: 't-top',
+        targetHandle: idx === 0 ? 't-top' : 't-left',
         type: 'smoothstep',
-        label: (isFocusEdge || idx === 0) ? '发现 / 上下线推送' : '',
+        label: showLabel ? '发现 / 推送' : '',
         animated: isFocusEdge,
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#4a7bd0', width: 14, height: 14 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#4a7bd0', width: 13, height: 13 },
         style: {
           stroke: '#4a7bd0',
           strokeWidth: isFocusEdge ? 2 : 1.3,
           strokeDasharray: '5 4'
         },
-        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.96 },
+        labelBgPadding: [5, 2],
         labelStyle: { fill: '#0842a0', fontSize: 11, fontWeight: 600 }
       })
     })
 
-    // RPC Nodes -> RegisterServer (注册 & 30s 心跳)
+    // RPC Providers -> RegisterServer (点击注册中心时，左中轴与右外通道各自仅展示 1 个清晰代表标签)
     visibleRpc.forEach((n, idx) => {
+      const col = idx % 2
       const rid = `rpc-${n.port}`
       const isOnline = Boolean(n.online)
-      const isFocusEdge = sel === 'registry' || sel === rid
+      const isFocusEdge = focusId === 'registry' || focusId === rid
+      const showRepLabel = (focusId === rid) || (focusId === 'registry' && (idx === 1 || idx === 2))
       rawEdges.push({
         id: `ctrl-${rid}-reg`,
         source: rid,
-        sourceHandle: 's-top',
+        sourceHandle: 's-right',
         target: 'registry',
-        targetHandle: 't-bottom',
+        targetHandle: col === 0 ? 't-bottom' : 't-right',
         type: 'smoothstep',
-        label: isFocusEdge
-          ? (isOnline ? '注册 / 30s心跳' : '未启动')
-          : (idx === 0 && isOnline ? '注册 / 心跳' : ''),
+        label: showRepLabel ? (isOnline ? '注册 / 30s心跳' : '备用待命') : '',
         animated: isOnline && isFocusEdge,
-        markerEnd: isOnline ? { type: MarkerType.ArrowClosed, color: '#4a7bd0', width: 13, height: 13 } : undefined,
+        markerEnd: isOnline ? { type: MarkerType.ArrowClosed, color: '#4a7bd0', width: 12, height: 12 } : undefined,
         style: {
           stroke: isOnline ? '#4a7bd0' : '#c2cad6',
-          strokeWidth: isFocusEdge ? 2 : 1.2,
+          strokeWidth: isFocusEdge ? 2 : 1.15,
           strokeDasharray: '4 4'
         },
-        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.96 },
+        labelBgPadding: [5, 2],
         labelStyle: { fill: '#0842a0', fontSize: 11, fontWeight: 600 }
       })
     })
 
-    // TopicServer -> Subscribers (订阅控制)
+    // TopicServer -> Clients (聚焦 TopicServer 时仅顶边留 1 个订阅控制标签)
     tclients.forEach((c, idx) => {
       const sid = `sub-${c.port}`
       const cOnline = Boolean(c.online)
-      const isFocusEdge = sel === 'topic-server' || sel === sid
+      const isFocusEdge = focusId === 'topic-server' || focusId === sid
+      const bottomSide = idx === 2
+      const showLabel = (focusId === sid) || (focusId === 'topic-server' && idx === 0)
       rawEdges.push({
         id: `ctrl-ts-${sid}`,
         source: 'topic-server',
-        sourceHandle: 's-bottom',
+        sourceHandle: bottomSide ? 's-bottom' : 's-top',
         target: sid,
-        targetHandle: 't-top',
-        type: 'smoothstep',
-        label: (isFocusEdge || idx === 0) ? '订阅治理' : '',
+        targetHandle: bottomSide ? 't-bottom' : 't-top',
+        type: 'default',
+        label: showLabel ? '订阅控制' : '',
         style: {
           stroke: cOnline && tsOnline ? '#0284c7' : '#c2cad6',
-          strokeWidth: isFocusEdge ? 2 : 1.2,
+          strokeWidth: isFocusEdge ? 1.9 : 1.15,
           strokeDasharray: '4 4'
         },
-        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.96 },
+        labelBgPadding: [5, 2],
         labelStyle: { fill: '#0369a1', fontSize: 11, fontWeight: 600 }
       })
     })
@@ -239,7 +256,7 @@ const flowElements = computed(() => {
     const onlineRpcPorts = new Set(visibleRpc.filter(n => n.online).map(n => n.port))
     const rpcByPort = new Map(visibleRpc.map(n => [n.port, n]))
 
-    // Consumers -> RPC Nodes (LV 协议直连请求 & 响应返回)
+    // Callers -> RPC Providers (常态不堆砌文字，悬停或聚焦节点时展开调用次数标签)
     consumers.forEach((c, cIdx) => {
       const cid = `consumer-${c.id}`
       const targets = Array.isArray(c.targets) ? c.targets : []
@@ -251,7 +268,7 @@ const flowElements = computed(() => {
           const mode = n?.fault_mode || 'normal'
           const cooled = t.state === 'cooling_down' || t.state === 'pending_probe'
           const probing = t.state === 'probing'
-          const isFocusEdge = sel === cid || sel === rid
+          const isFocusEdge = focusId === cid || focusId === rid
 
           const stroke = cooled
             ? '#b3261e'
@@ -261,13 +278,15 @@ const flowElements = computed(() => {
                 ? '#b3261e'
                 : '#137333'
           const width = cooled
-            ? 1.5
-            : Math.min(3.4, 1.6 + Math.log10(1 + (t.total_calls || 0)) * 0.5)
+            ? 1.4
+            : Math.min(3.2, 1.5 + Math.log10(1 + (t.total_calls || 0)) * 0.45)
 
           let edgeLabel = ''
-          if (cooled) edgeLabel = isFocusEdge ? '冷却隔离·已绕行' : '冷却绕行'
-          else if (probing) edgeLabel = '限量探测'
-          else if (isFocusEdge && t.total_calls > 0) edgeLabel = `直连调用↔返回 (${t.total_calls}次)`
+          if (isFocusEdge) {
+            if (cooled) edgeLabel = '冷却隔离·绕行'
+            else if (probing) edgeLabel = '限量探测'
+            else if (t.total_calls > 0) edgeLabel = `调用↔返回 (${t.total_calls}次)`
+          }
 
           rawEdges.push({
             id: `data-${cid}-${rid}`,
@@ -275,80 +294,84 @@ const flowElements = computed(() => {
             sourceHandle: 's-right',
             target: rid,
             targetHandle: 't-left',
-            type: 'smoothstep',
+            type: 'default',
             label: edgeLabel,
             animated: !cooled,
-            markerStart: !cooled ? { type: MarkerType.Arrow, color: stroke, width: 12, height: 12 } : undefined,
-            markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },
+            markerStart: !cooled ? { type: MarkerType.Arrow, color: stroke, width: 11, height: 11 } : undefined,
+            markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 13, height: 13 },
             style: {
               stroke,
-              strokeWidth: isFocusEdge ? Math.max(2.4, width) : width,
+              strokeWidth: isFocusEdge ? Math.max(2.3, width) : width,
               strokeDasharray: cooled ? '5 4' : ''
             },
-            labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+            labelBgStyle: { fill: '#ffffff', fillOpacity: 0.96 },
+            labelBgPadding: [4, 2],
             labelStyle: { fill: stroke, fontSize: 11, fontWeight: 600 }
           })
         })
-      } else if (cIdx === 0 || sel === cid) {
-        // 尚无调用记录时，为首端或当前选中的消费者展示候选直连通道
+      } else if (cIdx === 0 || focusId === cid) {
         visibleRpc.filter(n => n.online).forEach((n, rIdx) => {
           const rid = `rpc-${n.port}`
-          const isFocusEdge = sel === cid || sel === rid
+          const isFocusEdge = focusId === cid || focusId === rid
           rawEdges.push({
             id: `data-cand-${cid}-${rid}`,
             source: cid,
             sourceHandle: 's-right',
             target: rid,
             targetHandle: 't-left',
-            type: 'smoothstep',
-            label: (isFocusEdge && rIdx === 0) ? 'LV 直连请求 ↔ 返回' : '',
+            type: 'default',
+            label: (isFocusEdge && rIdx === 0) ? 'LV 直连↔返回' : '',
             animated: true,
-            markerEnd: { type: MarkerType.ArrowClosed, color: '#137333', width: 13, height: 13 },
+            markerEnd: { type: MarkerType.ArrowClosed, color: '#137333', width: 12, height: 12 },
             style: {
               stroke: '#137333',
-              strokeWidth: isFocusEdge ? 2.1 : 1.5,
-              strokeOpacity: sel ? 0.9 : 0.65
+              strokeWidth: isFocusEdge ? 2.1 : 1.4,
+              strokeOpacity: focusId ? 0.9 : 0.6
             },
-            labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+            labelBgStyle: { fill: '#ffffff', fillOpacity: 0.96 },
+            labelBgPadding: [4, 2],
             labelStyle: { fill: '#137333', fontSize: 11, fontWeight: 600 }
           })
         })
       }
     })
 
-    // TopicServer -> Topic Subscribers (Pub/Sub 广播数据流)
+    // TopicServer -> Clients (水平/扇形广播数据流，中线单独标出 Pub/Sub 推送)
     tclients.forEach((c, idx) => {
       const sid = `sub-${c.port}`
       const cOnline = Boolean(c.online)
       if (!cOnline || !tsOnline) return
-      const isFocusEdge = sel === 'topic-server' || sel === sid
+      const isFocusEdge = focusId === 'topic-server' || focusId === sid
+      const midIdx = tclients.length >= 2 ? 1 : 0
+      const showDataLabel = (focusId === sid) || (!focusId && idx === midIdx) || (focusId === 'topic-server' && idx === midIdx)
       rawEdges.push({
         id: `data-ts-${sid}`,
         source: 'topic-server',
         sourceHandle: 's-right',
         target: sid,
         targetHandle: 't-left',
-        type: 'smoothstep',
-        label: (isFocusEdge || idx === 0) ? 'Pub/Sub 广播推送' : '',
+        type: 'default',
+        label: showDataLabel ? 'Pub/Sub 推送' : '',
         animated: true,
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#0284c7', width: 14, height: 14 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#0284c7', width: 13, height: 13 },
         style: {
           stroke: '#0284c7',
-          strokeWidth: isFocusEdge ? 2.3 : 1.8
+          strokeWidth: isFocusEdge ? 2.3 : 1.75
         },
-        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.94 },
+        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.96 },
+        labelBgPadding: [4, 2],
         labelStyle: { fill: '#0369a1', fontSize: 11, fontWeight: 600 }
       })
     })
   }
 
-  // 3. 点击聚焦透视计算（高亮选中节点及其直连邻接节点）
-  const neighborIds = new Set()
-  if (sel) {
-    neighborIds.add(sel)
+  // 3. 聚焦透视计算（点击固定淡化无关卡片，悬停仅高亮连线与边标签）
+  const activeNeighborIds = new Set()
+  if (focusId) {
+    activeNeighborIds.add(focusId)
     for (const e of rawEdges) {
-      if (e.source === sel) neighborIds.add(e.target)
-      if (e.target === sel) neighborIds.add(e.source)
+      if (e.source === focusId) activeNeighborIds.add(e.target)
+      if (e.target === focusId) activeNeighborIds.add(e.source)
     }
   }
 
@@ -357,17 +380,17 @@ const flowElements = computed(() => {
     data: {
       ...n.data,
       selected: sel === n.id,
-      dimmed: Boolean(sel && !neighborIds.has(n.id))
+      dimmed: Boolean(sel && !activeNeighborIds.has(n.id))
     }
   }))
 
   const finalEdges = rawEdges.map(e => {
-    const connected = !sel || e.source === sel || e.target === sel
+    const connected = !focusId || e.source === focusId || e.target === focusId
     return {
       ...e,
       style: {
         ...e.style,
-        opacity: connected ? 1 : 0.14
+        opacity: connected ? 1 : (sel ? 0.14 : 0.28)
       }
     }
   })
@@ -388,10 +411,10 @@ const inspectorInfo = computed(() => {
       pillClass: 'pill-accent',
       pillText: '● 控制面在线',
       facts: [
-        `活跃提供者 ${onlineCnt} 个`,
-        `活跃消费者 ${effectiveConsumers.value.length} 个`,
+        `活跃服务提供端 ${onlineCnt} 个`,
+        `活跃服务调用端 ${effectiveConsumers.value.length} 个`,
         '30s 心跳保活 · 90s 超时自动剔除',
-        '向所有已发现客户端推送 SERVICE_ONLINE / OFFLINE'
+        '向所有已发现调用端推送 SERVICE_ONLINE / OFFLINE'
       ],
       actions: [{ label: '查看服务目录', type: 'primary', handler: () => emit('navigate', '/discovery') }]
     }
@@ -405,9 +428,9 @@ const inspectorInfo = computed(() => {
       pillClass: tsOnline ? 'pill-ok' : 'pill-err',
       pillText: tsOnline ? '● Broker 在线' : '✕ 离线',
       facts: [
-        `活跃主题 ${props.topicServer?.topic_count || 0} 个`,
-        `在线订阅客户端 ${(props.topicClients || []).filter(c => c.online).length} 个`,
-        '多对多主题映射 · 支持客户端对等建主题与发布'
+        `活跃公共主题 ${props.topicServer?.topic_count || 0} 个`,
+        `在线连接客户端 ${(props.topicClients || []).filter(c => c.online).length} 个`,
+        '标准 Broker 共享总线 · 任意客户端均可发布与订阅'
       ],
       actions: [{ label: '进入主题工作台', type: 'primary', handler: () => emit('navigate', '/topics') }]
     }
@@ -421,7 +444,7 @@ const inspectorInfo = computed(() => {
       kind: 'consumer',
       title: `${c.label} (${c.id})`,
       pillClass: (c.cooling_count || 0) > 0 ? 'pill-warn' : 'pill-accent',
-      pillText: (c.cooling_count || 0) > 0 ? `▲ 隔离 ${c.cooling_count} 节点` : '● 消费端就绪',
+      pillText: (c.cooling_count || 0) > 0 ? `▲ 隔离 ${c.cooling_count} 节点` : '● 调用端就绪',
       facts: [
         `已发现方法 ${c.method_count || 0} 个`,
         `直连节点 ${c.host_count || 0} 台`,
@@ -497,8 +520,18 @@ function onNodeClick(evt) {
   selectedId.value = selectedId.value === clicked ? null : clicked
 }
 
+function onNodeMouseEnter(evt) {
+  const hovered = evt?.node?.id
+  if (hovered) hoveredId.value = hovered
+}
+
+function onNodeMouseLeave() {
+  hoveredId.value = null
+}
+
 function onPaneClick() {
   selectedId.value = null
+  hoveredId.value = null
 }
 
 function onSelect3DNode(id) {
@@ -510,11 +543,11 @@ const principleDescription = computed(() => {
     case 'register':
       return '① 服务启动后向 RegisterServer (:8081) 注册方法名、地址与 Schema，并每 30 秒发送保活心跳（90 秒超时未续约自动剔除）。'
     case 'discover':
-      return '② 多个 RpcClient 消费端首次调用时向 RegisterServer 请求服务发现并缓存地址列表，同时建立推送订阅；任意节点上下线由注册中心实时广播 SERVICE_ONLINE / OFFLINE。'
+      return '② 多个 RpcClient 服务调用端首次调用时向 RegisterServer 请求服务发现并缓存提供端列表，同时建立推送订阅；节点上下线实时广播 SERVICE_ONLINE / OFFLINE。'
     case 'rpc':
-      return '③④ 客户端通过 MethodHost（EWMA 延迟 + 失败率 + 连续失败 + 在途数 + 新鲜度）选定最优节点，使用 LV 二进制帧长连接直连 RpcRouter；响应带回 MsgId 唤醒 Sync/Future/Callback 并回写五项反馈。'
+      return '③④ 调用端通过 MethodHost（EWMA 延迟 + 失败率 + 连续失败 + 在途数 + 新鲜度）选定最优提供端，经 LV 二进制帧直连 RpcRouter；响应带回 MsgId 并回写体检反馈。'
     case 'pubsub':
-      return '⑤ TopicClient（Client-1~3）对等连接 TopicServer (:18086) Broker，任意客户端均可创建主题或发布消息，由 TopicManager 按订阅关系实时广播推送至所有订阅方。'
+      return '⑤ TopicClient（Client-1~3）接入全局 TopicServer (:18086) Broker：公共主题由消息中心统一托管，各客户端均可在卡片内锁定自身身份发广播并实时订阅推送。'
     default:
       return '完整架构闭环：控制面（注册/心跳/发现推送）与数据面（客户端直连 RPC 双向调用、自适应选路绕行、Pub/Sub 广播）彻底解耦，点击上方步骤按钮可逐一高亮演示。'
   }
@@ -575,6 +608,8 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
         :min-zoom="0.35"
         :max-zoom="1.8"
         @node-click="onNodeClick"
+        @node-mouse-enter="onNodeMouseEnter"
+        @node-mouse-leave="onNodeMouseLeave"
         @pane-click="onPaneClick"
       >
         <template #node-card="nodeProps">
@@ -601,7 +636,7 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
     <!-- 模式 3: 框架通信原理图 -->
     <div v-else class="principle-wrap">
       <div class="principle-canvas">
-        <svg class="principle-svg" viewBox="0 0 960 390" aria-hidden="true">
+        <svg class="principle-svg" viewBox="0 0 960 440" preserveAspectRatio="none" aria-hidden="true">
           <defs>
             <marker id="arr-blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
               <path d="M0,1 L7,4 L0,7 Z" fill="#0b57d0" />
@@ -616,16 +651,16 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
 
           <!-- ① 服务注册 & 心跳 (RpcServer -> RegisterServer) -->
           <g :class="{ 'p-dim': principleStep !== 'all' && principleStep !== 'register' }">
-            <path d="M 680 140 V 72 H 555" fill="none" stroke="#0b57d0" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr-blue)" />
-            <rect x="570" y="48" width="155" height="22" rx="4" fill="#ffffff" stroke="#c2d7fa" />
-            <text x="647" y="63" text-anchor="middle" fill="#0842a0" font-size="11.5" font-weight="600">① 注册 Schema &amp; 30s 心跳</text>
+            <path d="M 810 115 V 56 H 645" fill="none" stroke="#0b57d0" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr-blue)" />
+            <rect x="725" y="30" width="170" height="22" rx="4" fill="#ffffff" stroke="#c2d7fa" />
+            <text x="810" y="45" text-anchor="middle" fill="#0842a0" font-size="11.5" font-weight="600">① 注册 Schema &amp; 30s 心跳</text>
           </g>
 
           <!-- ② 服务发现 & 上下线推送 (RegisterServer <-> RpcClient) -->
           <g :class="{ 'p-dim': principleStep !== 'all' && principleStep !== 'discover' }">
-            <path d="M 390 72 H 230 V 140" fill="none" stroke="#0b57d0" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr-blue)" />
-            <rect x="215" y="48" width="160" height="22" rx="4" fill="#ffffff" stroke="#c2d7fa" />
-            <text x="295" y="63" text-anchor="middle" fill="#0842a0" font-size="11.5" font-weight="600">② 服务发现 &amp; 上下线推送</text>
+            <path d="M 315 56 H 150 V 115" fill="none" stroke="#0b57d0" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr-blue)" />
+            <rect x="65" y="30" width="170" height="22" rx="4" fill="#ffffff" stroke="#c2d7fa" />
+            <text x="150" y="45" text-anchor="middle" fill="#0842a0" font-size="11.5" font-weight="600">② 服务发现 &amp; 上下线推送</text>
           </g>
 
           <!-- ③ LV 直连请求 (RpcClient -> RpcServer) -->
@@ -642,10 +677,10 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
 
           <!-- ⑤ Pub/Sub 主题广播 -->
           <g :class="{ 'p-dim': principleStep !== 'all' && principleStep !== 'pubsub' }">
-            <path d="M 325 335 H 410" fill="none" stroke="#0284c7" stroke-width="2.2" marker-end="url(#arr-cyan)" />
-            <path d="M 550 335 H 635" fill="none" stroke="#0284c7" stroke-width="2.2" marker-end="url(#arr-cyan)" />
-            <rect x="330" y="346" width="300" height="20" rx="4" fill="#ffffff" stroke="#bae6fd" />
-            <text x="480" y="360" text-anchor="middle" fill="#0369a1" font-size="11.5" font-weight="600">⑤ 任意客户端建主题/发布 → TopicServer 实时广播推送</text>
+            <path d="M 310 374 H 345" fill="none" stroke="#0284c7" stroke-width="2.2" marker-end="url(#arr-cyan)" />
+            <path d="M 615 374 H 650" fill="none" stroke="#0284c7" stroke-width="2.2" marker-end="url(#arr-cyan)" />
+            <rect x="290" y="406" width="380" height="22" rx="4" fill="#ffffff" stroke="#bae6fd" />
+            <text x="480" y="421" text-anchor="middle" fill="#0369a1" font-size="11.5" font-weight="600">⑤ 全局公共主题托管 → 多端广播发布 &amp; TopicServer 实时推送</text>
           </g>
         </svg>
 
@@ -657,7 +692,7 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
 
         <!-- 左侧：RpcClient -->
         <div class="p-box p-client" :class="{ 'p-dim': principleStep === 'register' || principleStep === 'pubsub' }">
-          <div class="p-box-head">RpcClient（多消费端）</div>
+          <div class="p-box-head">RpcClient（多服务调用端）</div>
           <div class="p-mod">Discoverer：发现缓存 &amp; 上下线回调</div>
           <div class="p-mod p-mod-accent">MethodHost：EWMA 延迟 · 失败率 · 冷却/探测锁</div>
           <div class="p-mod">Requestor：UUID 映射 Sync / Future / Callback</div>
@@ -666,7 +701,7 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
 
         <!-- 右侧：RpcServer -->
         <div class="p-box p-server" :class="{ 'p-dim': principleStep === 'discover' || principleStep === 'pubsub' }">
-          <div class="p-box-head">RpcServer 集群 (:8083~:8090)</div>
+          <div class="p-box-head">RpcServer 服务提供端 (:8083~:8090)</div>
           <div class="p-mod">RegistryClient：自动注册 + 30s 定时心跳</div>
           <div class="p-mod">LVProtocal：定长包头 + 帧长上限防御</div>
           <div class="p-mod">RpcRouter：VType 强类型参数/返回值校验</div>
@@ -715,11 +750,11 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
         <div class="inspector-left">
           <span class="status-pill pill-idle">● 交互提示</span>
           <span class="inspector-summary">
-            点击拓扑中任意节点，可自动淡化无关路径、高亮该节点的控制面/数据面通信链路并查看实时负载与快捷操作。
+            悬停可预览边线协议详情；点击任意节点可淡化无关路径、固定聚焦并查看实时负载与快捷操作。
           </span>
         </div>
         <span class="mono tabular inspector-hint-right">
-          {{ effectiveConsumers.length }} 消费端 · {{ nodes.filter(n => n.online).length }} 在线 RPC
+          {{ effectiveConsumers.length }} 服务调用端 · {{ nodes.filter(n => n.online).length }} 服务提供端
         </span>
       </template>
     </div>
@@ -787,7 +822,7 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
 
 .topo2d-wrap {
   width: 100%;
-  height: 490px;
+  height: 600px;
   background: var(--bg-subtle);
   overflow: hidden;
 }
@@ -813,13 +848,13 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
 .principle-wrap {
   padding: 1rem 1.25rem;
   background: var(--bg-subtle);
-  overflow-x: auto;
+  overflow-x: hidden;
 }
 
 .principle-canvas {
   position: relative;
-  min-width: 54rem;
-  height: 24.5rem;
+  width: 100%;
+  height: 27.5rem;
   margin-inline: auto;
   max-width: 60rem;
 }
@@ -851,7 +886,9 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
   left: 50%;
   top: 0.25rem;
   transform: translateX(-50%);
-  width: 20rem;
+  width: 31%;
+  min-width: 14rem;
+  max-width: 19rem;
   border-top: 3px solid var(--accent-ink);
   text-align: center;
 }
@@ -869,16 +906,18 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
 }
 
 .p-client {
-  left: 1.25rem;
+  left: 1rem;
   top: 7.25rem;
-  width: 19rem;
+  width: 32%;
+  max-width: 19rem;
   border-top: 3px solid var(--accent);
 }
 
 .p-server {
-  right: 1.25rem;
+  right: 1rem;
   top: 7.25rem;
-  width: 19.5rem;
+  width: 32%;
+  max-width: 19.5rem;
   border-top: 3px solid var(--status-ok);
 }
 
@@ -912,13 +951,13 @@ watch([() => props.nodes.length, showStandby, viewMode, layerFilter], () => {
 
 .p-pubsub-row {
   position: absolute;
-  left: 1.25rem;
-  right: 1.25rem;
-  bottom: 2.35rem;
+  left: 1rem;
+  right: 1rem;
+  bottom: 2.4rem;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 1rem;
+  gap: 0.875rem;
   transition: opacity 0.18s ease;
 }
 

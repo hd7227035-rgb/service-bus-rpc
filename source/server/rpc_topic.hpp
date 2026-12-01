@@ -84,12 +84,14 @@ namespace myrpc {
                     std::unique_lock<std::mutex> lock(_mutex);
                     return _subscriber_obj;
                 }
-                // 主题发布订阅消息
-                void pushMessage(const BaseMessage::ptr &msg, const std::string &now_str = ""){
+                // 主题发布订阅消息（可选 exclude_conn 用于 No Local 屏蔽发送连接自身回环）
+                void pushMessage(const BaseMessage::ptr &msg, const std::string &now_str = "",
+                                 const BaseConnection::ptr &exclude_conn = nullptr){
                     std::unique_lock<std::mutex> lock(_mutex);
                     ++_message_count;
                     if (!now_str.empty()) _last_published = now_str;
                     for(auto &subscriber_conn : _subscriber_obj){
+                        if (exclude_conn && subscriber_conn->_conn == exclude_conn) continue;
                         subscriber_conn->_conn->send(msg);
                     }
                 }
@@ -270,8 +272,9 @@ namespace myrpc {
                     }
                 }
                 if (created) {
+                    const std::string actor = top_req->getActor().empty() ? "TopicServer 控制台" : top_req->getActor();
                     if (_store) _store->createTopic(topic_name);
-                    appendEvent(topic_name, "created");
+                    appendEvent(topic_name, "created", actor);
                 }
             }
             // 主题删除
@@ -291,8 +294,9 @@ namespace myrpc {
                     subscribers = topic->snapshotSubscribers();
                     _topics.erase(it_top);
                 }
+                const std::string actor = top_req->getActor().empty() ? "TopicServer 控制台" : top_req->getActor();
                 if (_store) _store->removeTopic(topic_name);
-                appendEvent(topic_name, "deleted");
+                appendEvent(topic_name, "deleted", actor);
                 // 2.依次遍历获取到的订阅者对象 删除主题
                 for (auto &subscriber : subscribers){
                     subscriber->removeTopic(topic_name);
@@ -324,8 +328,9 @@ namespace myrpc {
                 // 2.在主题对象中新增一个订阅者对象关联的连接 在订阅者对象中新增订阅主题
                 topic->addSubscriber(subscriber);
                 subscriber->addTopic(topic_name);
-                if (_store) _store->recordSubscription(topic_name, subscriberId(conn), true);
-                appendEvent(topic_name, "subscribed", subscriberId(conn));
+                const std::string sub_label = top_req->getActor().empty() ? subscriberId(conn) : top_req->getActor();
+                if (_store) _store->recordSubscription(topic_name, sub_label, true);
+                appendEvent(topic_name, "subscribed", sub_label);
                 return true;
             }
             // 主题取消订阅
@@ -351,8 +356,9 @@ namespace myrpc {
                 }
                 if (subscriber){
                     subscriber->removeTopic(topic_name);
-                    if (_store) _store->recordSubscription(topic_name, subscriberId(conn), false);
-                    appendEvent(topic_name, "unsubscribed", subscriberId(conn));
+                    const std::string sub_label = top_req->getActor().empty() ? subscriberId(conn) : top_req->getActor();
+                    if (_store) _store->recordSubscription(topic_name, sub_label, false);
+                    appendEvent(topic_name, "unsubscribed", sub_label);
                 }
             }
             // 主题发布
@@ -369,10 +375,11 @@ namespace myrpc {
                     topic = topic_it->second;
                 }
                 const std::string ts = nowTimestamp();
-                topic->pushMessage(top_req, ts);
-                if (_store) _store->recordTopicMessage(topic_name, top_req->getTopicMsg(), "publisher");
-                appendMessage(topic_name, top_req->getTopicMsg(), "publisher", ts);
-                appendEvent(topic_name, "published", top_req->getTopicMsg().substr(0, 64));
+                const std::string pub_label = top_req->getActor().empty() ? "TopicServer 控制台" : top_req->getActor();
+                topic->pushMessage(top_req, ts, top_req->getNoLocal() ? conn : nullptr);
+                if (_store) _store->recordTopicMessage(topic_name, top_req->getTopicMsg(), pub_label);
+                appendMessage(topic_name, top_req->getTopicMsg(), pub_label, ts);
+                appendEvent(topic_name, "published", pub_label + ": " + top_req->getTopicMsg().substr(0, 64));
                 return true;
             }
 

@@ -15,14 +15,15 @@ const clientState = ref({})
 
 // 对话框状态（支持以任意客户端身份对等创建主题 & 广播发布）
 const createVisible = ref(false)
-const createActorPort = ref('server') // 'server' | number
 const newTopicName = ref('')
 
 const publishVisible = ref(false)
 const publishActorPort = ref('server') // 'server' | number
+const publishLocked = ref(false)
 const publishTopicName = ref('')
 const publishContent = ref('')
 const tagSenderInMessage = ref(true)
+const noLocalPublish = ref(true)
 
 const historyVisible = ref(false)
 const historyTopic = ref('')
@@ -87,8 +88,7 @@ const totalSubscriptions = computed(() =>
   clients.value.reduce((sum, c) => sum + (clientState.value[c.port]?.subscriptions?.length || 0), 0)
 )
 
-function openCreate(client = null) {
-  createActorPort.value = client ? client.port : 'server'
+function openCreate() {
   newTopicName.value = ''
   createVisible.value = true
 }
@@ -98,15 +98,9 @@ async function handleCreateTopic() {
   if (!name) return ElMessage.warning('请输入主题名称')
   busy.value = true
   try {
-    const isServer = createActorPort.value === 'server'
-    const res = isServer
-      ? await api.createTopic(name)
-      : await api.createTopicByClient(createActorPort.value, name)
+    const res = await api.createTopic(name)
     if (!res.success) throw new Error(res.error || '创建主题失败')
-    const actorName = isServer
-      ? 'TopicServer 控制台'
-      : (clients.value.find(c => c.port === createActorPort.value)?.name || `:${createActorPort.value}`)
-    ElMessage.success(`已由「${actorName}」创建主题 "${name}"`)
+    ElMessage.success(`已在 TopicServer 创建全局公共主题 "${name}"`)
     createVisible.value = false
     newTopicName.value = ''
     await refreshAll()
@@ -135,6 +129,7 @@ async function handleDeleteTopic(topic) {
 
 function openPublish(topic = '', client = null) {
   publishActorPort.value = client ? client.port : 'server'
+  publishLocked.value = Boolean(client)
   publishTopicName.value = topic || (topics.value[0]?.topic || '')
   publishContent.value = ''
   publishVisible.value = true
@@ -148,14 +143,14 @@ async function handlePublish() {
   try {
     const isServer = publishActorPort.value === 'server'
     const actorName = isServer
-      ? '控制台'
+      ? 'TopicServer 控制台'
       : (clients.value.find(c => c.port === publishActorPort.value)?.name || `:${publishActorPort.value}`)
-    const finalMsg = (!isServer && tagSenderInMessage.value)
+    const finalMsg = tagSenderInMessage.value
       ? `[来自 ${actorName}] ${rawMsg}`
       : rawMsg
     const res = isServer
-      ? await api.publishTopic(publishTopicName.value, finalMsg)
-      : await api.publishTopicByClient(publishActorPort.value, publishTopicName.value, finalMsg)
+      ? await api.publishTopic(publishTopicName.value, finalMsg, false)
+      : await api.publishTopicByClient(publishActorPort.value, publishTopicName.value, finalMsg, noLocalPublish.value)
     if (!res.success) throw new Error(res.error || '发布失败')
     ElMessage.success(`「${actorName}」已向 "${publishTopicName.value}" 广播消息`)
     publishVisible.value = false
@@ -216,10 +211,10 @@ async function clearClientMsgs(client) {
     <header class="page-header">
       <div>
         <h1 class="page-title">主题发布订阅</h1>
-        <p class="page-subtitle">支持全局主题治理、多客户端对等创建/广播发布、MySQL 广播历史回溯与同屏实时推送验证。</p>
+        <p class="page-subtitle">公共主题由 TopicServer (:18086) 统一托管，所有接入端均可协作广播发布或订阅接收，并完整记录真实来源。</p>
       </div>
       <div class="page-actions">
-        <el-button type="primary" :disabled="!serverOnline" @click="openCreate(null)">+ 创建主题</el-button>
+        <el-button type="primary" :disabled="!serverOnline" @click="openCreate">+ 创建全局主题</el-button>
         <el-button type="success" plain :disabled="!serverOnline || !topics.length" @click="openPublish('', null)">广播发布消息</el-button>
         <el-button @click="refreshAll">刷新</el-button>
       </div>
@@ -258,9 +253,9 @@ async function clearClientMsgs(client) {
         <span class="kpi-meta">{{ topicSource.includes('mysql') ? '实时状态 + MySQL 持久化' : '主题服务内存快照' }}</span>
       </div>
       <div class="kpi-cell">
-        <span class="kpi-label">在线对等客户端</span>
+        <span class="kpi-label">在线协同客户端</span>
         <span class="kpi-value">{{ clients.filter(c => c.online).length }} / {{ clients.length }}</span>
-        <span class="kpi-meta">每个客户端均可独立建主题、发布与订阅</span>
+        <span class="kpi-meta">任一客户端均可向全局公共主题发广播或订阅</span>
       </div>
       <div class="kpi-cell">
         <span class="kpi-label">当前活跃订阅关系</span>
@@ -278,7 +273,7 @@ async function clearClientMsgs(client) {
         </div>
         <span class="sync-pill mono">127.0.0.1:18086</span>
       </div>
-      <el-table :data="topics" stripe empty-text="当前暂无主题，点击右上角或任意客户端卡片内的「建主题」即可创建">
+      <el-table :data="topics" stripe empty-text="当前暂无全局主题，点击右上角「+ 创建全局主题」即可新建">
         <el-table-column prop="topic" label="主题名称" min-width="160">
           <template #default="{ row }">
             <span class="status-pill pill-accent mono">{{ row.topic }}</span>
@@ -303,8 +298,8 @@ async function clearClientMsgs(client) {
     <section aria-labelledby="clients-heading">
       <div class="section-bar">
         <div>
-          <h2 id="clients-heading" class="panel-title">多客户端对等发布与订阅实时监控面板</h2>
-          <p class="panel-sub">每个客户端既可点击「建主题 / 发广播」作为发送方，也可点击下方主题标签订阅接收推送</p>
+          <h2 id="clients-heading" class="panel-title">多客户端发布与订阅实时协同面板</h2>
+          <p class="panel-sub">公共主题属于消息总线共享频道；每张客户端卡片均可锁定自身身份发广播，或随时切换下方订阅标签接收推送</p>
         </div>
       </div>
 
@@ -328,13 +323,10 @@ async function clearClientMsgs(client) {
           </div>
 
           <div class="panel-body client-body">
-            <!-- 对等发送操作条 -->
+            <!-- 发送操作条（锁定当前客户端身份，避免误选他端） -->
             <div class="peer-action-bar">
-              <el-button size="small" plain :disabled="!c.online || !serverOnline" @click="openCreate(c)">
-                + 建主题
-              </el-button>
-              <el-button size="small" type="primary" plain :disabled="!c.online || !serverOnline || !topics.length" @click="openPublish('', c)">
-                以此端发广播
+              <el-button size="small" type="primary" plain style="width: 100%;" :disabled="!c.online || !serverOnline || !topics.length" @click="openPublish('', c)">
+                以此端身份发广播 ({{ c.name }})
               </el-button>
             </div>
 
@@ -397,20 +389,11 @@ async function clearClientMsgs(client) {
       </el-table>
     </section>
 
-    <!-- 创建主题对话框 -->
-    <el-dialog v-model="createVisible" title="创建新主题" width="430px">
+    <!-- 创建主题对话框（统一由 TopicServer 托管创建） -->
+    <el-dialog v-model="createVisible" title="创建全局公共主题" width="430px">
       <el-form label-position="top" @submit.prevent="handleCreateTopic">
-        <el-form-item label="发起客户端身份">
-          <el-select v-model="createActorPort" style="width: 100%;">
-            <el-option label="TopicServer 控制台" value="server" />
-            <el-option
-              v-for="c in clients"
-              :key="c.port"
-              :label="`${c.name} (:${c.port})`"
-              :value="c.port"
-              :disabled="!c.online"
-            />
-          </el-select>
+        <el-form-item label="主题托管模式">
+          <span class="status-pill pill-accent">TopicServer (:18086) 全局共享频道</span>
         </el-form-item>
         <el-form-item label="主题名称">
           <el-input v-model="newTopicName" placeholder="例如：order_events / system_alerts" autofocus />
@@ -426,7 +409,12 @@ async function clearClientMsgs(client) {
     <el-dialog v-model="publishVisible" title="广播主题消息" width="470px">
       <el-form label-position="top">
         <el-form-item label="发送方身份">
-          <el-select v-model="publishActorPort" style="width: 100%;">
+          <div v-if="publishLocked" style="display: flex; align-items: center; gap: 0.5rem;">
+            <span class="status-pill pill-accent">
+              已锁定：{{ clients.find(c => c.port === publishActorPort)?.name || `:${publishActorPort}` }} (:{{ publishActorPort }})
+            </span>
+          </div>
+          <el-select v-else v-model="publishActorPort" style="width: 100%;">
             <el-option label="TopicServer 控制台" value="server" />
             <el-option
               v-for="c in clients"
@@ -445,9 +433,14 @@ async function clearClientMsgs(client) {
         <el-form-item label="消息正文">
           <el-input v-model="publishContent" type="textarea" :rows="4" placeholder="输入广播给所有订阅者的消息内容..." />
         </el-form-item>
-        <el-checkbox v-if="publishActorPort !== 'server'" v-model="tagSenderInMessage" size="small">
-          在消息正文前自动附带发送方标识（如 [来自 Client-1]）
-        </el-checkbox>
+        <div style="display: flex; flex-direction: column; gap: 0.375rem;">
+          <el-checkbox v-if="publishActorPort !== 'server'" v-model="noLocalPublish" size="small">
+            屏蔽自身回环（遵循 MQTT No Local，不推送给当前发送端自己）
+          </el-checkbox>
+          <el-checkbox v-model="tagSenderInMessage" size="small">
+            在消息正文前自动附带发送方标识（如 [来自 TopicServer 控制台] / [来自 Client-1]）
+          </el-checkbox>
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="publishVisible = false">取消</el-button>

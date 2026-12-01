@@ -49,34 +49,81 @@ int main(int argc, char** argv) {
             myrpc::Address& selected, myrpc::client::RoutingStrategy strategy) {
         auto rpc_client = bench.client(client_id);
         myrpc::dashboard::RpcResult result;
+        auto apply_rcode_error = [&](myrpc::RCode code, const std::string& prefix) {
+            if (code == myrpc::RCode::RCODE_INVALID_PARAMS) {
+                result.status = 400;
+                result.error = "参数校验失败 (RCODE_INVALID_PARAMS): 请检查参数名或字段类型";
+            } else if (code == myrpc::RCode::RCODE_NOT_FOUND_SERVICE) {
+                result.status = 404;
+                result.error = "服务方法未找到 (RCODE_NOT_FOUND_SERVICE)";
+            } else if (code == myrpc::RCode::RCODE_DISCONNECTED) {
+                result.status = 502;
+                result.error = "RPC 连接已断开或请求超时 (RCODE_DISCONNECTED)";
+            } else if (code == myrpc::RCode::RCODE_INTERNAL_ERROR) {
+                result.status = 502;
+                result.error = "服务提供端执行内部错误 (RCODE_INTERNAL_ERROR)";
+            } else {
+                result.status = 502;
+                result.error = prefix + ": " + myrpc::errReason(code);
+            }
+        };
         try {
             if (type == "sync") {
-                if (rpc_client->call(method, params, result.value, selected, strategy)) result.status = 200;
-                else result.error = "原有 RpcClient 同步调用失败";
+                myrpc::RCode rcode = myrpc::RCode::RCODE_INTERNAL_ERROR;
+                if (rpc_client->call(method, params, result.value, selected, strategy, &rcode)) {
+                    result.status = 200;
+                } else {
+                    apply_rcode_error(rcode, "RPC 同步调用失败");
+                }
             } else if (type == "future") {
                 myrpc::client::RpcCaller::JsonRspFuture future;
-                if (!rpc_client->call(method, params, future, selected, strategy))
-                    result.error = "原有 RpcClient Future 调用发送失败";
-                else if (future.wait_for(std::chrono::milliseconds(5000)) != std::future_status::ready) {
+                if (!rpc_client->call(method, params, future, selected, strategy)) {
+                    result.error = "RPC Future 请求发送失败";
+                } else if (future.wait_for(std::chrono::milliseconds(5000)) != std::future_status::ready) {
                     result.status = 504;
                     result.error = "RPC Future 调用超时 (5000ms)";
-                } else { result.value = future.get(); result.status = 200; }
+                } else {
+                    try {
+                        result.value = future.get();
+                        result.status = 200;
+                    } catch (const std::exception& fe) {
+                        std::string msg = fe.what();
+                        if (msg.find("Invalid RPC parameters") != std::string::npos)
+                            apply_rcode_error(myrpc::RCode::RCODE_INVALID_PARAMS, "RPC Future 调用失败");
+                        else if (msg.find("No corresponding service") != std::string::npos)
+                            apply_rcode_error(myrpc::RCode::RCODE_NOT_FOUND_SERVICE, "RPC Future 调用失败");
+                        else if (msg.find("disconnected") != std::string::npos)
+                            apply_rcode_error(myrpc::RCode::RCODE_DISCONNECTED, "RPC Future 调用失败");
+                        else {
+                            result.status = 502;
+                            result.error = std::string("RPC Future 调用失败: ") + msg;
+                        }
+                    }
+                }
             } else {
-                auto done = std::make_shared<std::promise<Json::Value>>();
+                struct CbOutcome {
+                    bool ok = false;
+                    myrpc::RCode code = myrpc::RCode::RCODE_INTERNAL_ERROR;
+                    Json::Value value;
+                };
+                auto done = std::make_shared<std::promise<CbOutcome>>();
                 auto future = done->get_future();
-                if (!rpc_client->call(method, params,
-                        [done](const Json::Value& value) {
-                            try { done->set_value(value); } catch (...) {}
+                if (!rpc_client->callWithDetail(method, params,
+                        [done](bool ok, myrpc::RCode code, const Json::Value& value) {
+                            try { done->set_value({ok, code, value}); } catch (...) {}
                         }, selected, strategy)) {
-                    result.error = "原有 RpcClient 回调调用发送失败";
+                    result.error = "RPC 回调调用发送失败";
                 } else if (future.wait_for(std::chrono::milliseconds(5000)) != std::future_status::ready) {
                     result.status = 504;
                     result.error = "RPC 回调调用超时 (5000ms)";
                 } else {
-                    result.value = future.get();
-                    if (result.value.isNull() || result.value.empty())
-                        result.error = "原有 RpcClient 回调调用失败";
-                    else result.status = 200;
+                    auto out = future.get();
+                    if (out.ok) {
+                        result.value = out.value;
+                        result.status = 200;
+                    } else {
+                        apply_rcode_error(out.code, "RPC 回调调用失败");
+                    }
                 }
             }
         } catch (const std::exception& e) { result.error = e.what(); }

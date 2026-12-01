@@ -73,19 +73,19 @@ export const api = {
   getTopicMessages: (topic) => getJson(`/api/topics/${encodeURIComponent(topic)}/messages`),
   createTopic: (topic) => postJson('/api/topics/create', { topic }),
   deleteTopic: (topic) => postJson('/api/topics/delete', { topic }),
-  publishTopic: (topic, message) => postJson('/api/topics/publish', { topic, message }),
+  publishTopic: (topic, message, noLocal = true) => postJson('/api/topics/publish', { topic, message, no_local: Boolean(noLocal) }),
 
   getTopicClients: () => getJson('/api/topic-clients'),
   getClientSubscriptions: (port) => getJson(`/api/topic-clients/${port}/subscriptions`),
   getClientMessages: (port) => getJson(`/api/topic-clients/${port}/messages`),
   createTopicByClient: (port, topic) => postJson(`/api/topic-clients/${port}/create-topic`, { topic }),
-  publishTopicByClient: (port, topic, message) => postJson(`/api/topic-clients/${port}/publish`, { topic, message }),
+  publishTopicByClient: (port, topic, message, noLocal = true) => postJson(`/api/topic-clients/${port}/publish`, { topic, message, no_local: Boolean(noLocal) }),
   deleteTopicByClient: (port, topic) => postJson(`/api/topic-clients/${port}/delete-topic`, { topic }),
   subscribeClient: (port, topic) => postJson(`/api/topic-clients/${port}/subscribe`, { topic }),
   unsubscribeClient: (port, topic) => postJson(`/api/topic-clients/${port}/unsubscribe`, { topic }),
   clearClientMessages: (port) => postJson(`/api/topic-clients/${port}/clear-messages`, {}),
 
-  // 高并发压测与自适应选路实验（支持多消费者视角）
+  // 高并发压测与自适应选路实验（支持多服务调用端视角）
   getConsumers: () => getJson('/api/consumers'),
   startBenchmark: (payload) => postJson('/api/benchmark/start', payload),
   stopBenchmark: () => postJson('/api/benchmark/stop', {}),

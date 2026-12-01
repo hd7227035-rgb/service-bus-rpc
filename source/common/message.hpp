@@ -103,6 +103,20 @@ namespace myrpc{
         std::string getTopicMsg(){
             return _msg_body[KEY_TOPIC_MSG].asString();
         }
+        // 可选发起端名称，旧协议客户端不设置时为空，保持兼容
+        void setActor(const std::string &actor){
+            _msg_body["actor"] = actor;
+        }
+        std::string getActor() const {
+            return _msg_body.get("actor", "").asString();
+        }
+        // 可选屏蔽自身回环（No Local）：开启后不投递回当前发布连接自身
+        void setNoLocal(bool no_local){
+            _msg_body["no_local"] = no_local;
+        }
+        bool getNoLocal() const {
+            return _msg_body.get("no_local", false).asBool();
+        }
     };
 
     // 主机信息结构

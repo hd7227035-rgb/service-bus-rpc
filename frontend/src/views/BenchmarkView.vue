@@ -9,9 +9,9 @@ const COMPARE_STORAGE_KEY = 'service_bus_compare_results_v2'
 
 const methods = ref([])
 const consumers = ref([
-  { id: 'bench-runner', label: '高并发压测引擎' },
-  { id: 'gateway-console', label: '控制台调试端' },
-  { id: 'order-consumer', label: '订单业务消费端' }
+  { id: 'bench-runner', label: '压测引擎调用端' },
+  { id: 'gateway-console', label: '控制台调用端' },
+  { id: 'order-consumer', label: '订单业务调用端' }
 ])
 const faultNodes = ref([])
 const feedbackRows = ref([])
@@ -28,6 +28,7 @@ const totalRequests = ref(10000)
 const durationSeconds = ref(10)
 const useLogLatency = ref(false)
 const feedbackConsumerFilter = ref('all')
+const onlySampledFeedback = ref(false)
 
 const statusData = ref({ running: false, completed: 0, total: 0, progress: 0, timeline: [], report: null })
 const lastReport = ref(null)
@@ -71,8 +72,21 @@ const hasDistinctLatestSingle = computed(() => {
 })
 
 const filteredFeedbackRows = computed(() => {
-  if (feedbackConsumerFilter.value === 'all') return feedbackRows.value
-  return feedbackRows.value.filter(r => r.client_id === feedbackConsumerFilter.value)
+  let list = feedbackConsumerFilter.value === 'all'
+    ? feedbackRows.value
+    : feedbackRows.value.filter(r => r.client_id === feedbackConsumerFilter.value)
+  if (onlySampledFeedback.value) {
+    list = list.filter(r => Number(r.last_feedback_age_ms) >= 0)
+  }
+  return [...list].sort((a, b) => {
+    const ageA = Number(a.last_feedback_age_ms)
+    const ageB = Number(b.last_feedback_age_ms)
+    const hasA = ageA >= 0
+    const hasB = ageB >= 0
+    if (hasA !== hasB) return hasA ? -1 : 1
+    if (hasA && ageA !== ageB) return ageA - ageB
+    return 0
+  })
 })
 
 watch(method, (val) => {
@@ -205,7 +219,7 @@ async function handleResetRouting() {
     const target = feedbackConsumerFilter.value === 'all' ? '' : feedbackConsumerFilter.value
     await api.resetRouting(target)
     await refreshFeedback()
-    ElMessage.success(target ? `已清空 ${target} 的选路反馈窗口` : '已清空全部消费端的本地选路反馈与计数基线')
+    ElMessage.success(target ? `已清空 ${target} 的选路反馈窗口` : '已清空全部服务调用端的本地选路反馈与计数基线')
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -897,7 +911,7 @@ function stateLabel(state) {
 
           <el-form label-position="top" @submit.prevent>
             <div class="form-two-col">
-              <el-form-item label="压测消费端实例">
+              <el-form-item label="压测服务调用端">
                 <el-select v-model="clientId" style="width: 100%;">
                   <el-option v-for="c in consumers" :key="c.id" :label="c.label" :value="c.id" />
                 </el-select>
@@ -1090,16 +1104,17 @@ function stateLabel(state) {
     <section class="panel" aria-labelledby="feedback-heading">
       <div class="panel-header">
         <div>
-          <h2 id="feedback-heading" class="panel-title">自适应选路核心：各消费端「EWMA 五项调用反馈」与限频探测状态机</h2>
-          <p class="panel-sub">实时采集各消费端对目标实例的 EWMA 平均延迟（α=0.3）、近期失败率、连续失败次数与在途请求并发</p>
+          <h2 id="feedback-heading" class="panel-title">全策略节点健康体检与 EWMA 五项反馈窗口（Adaptive 选路核心依据）</h2>
+          <p class="panel-sub">所有 RPC 选路策略每次调用均旁路采集「服务调用端 → 方法 + 服务提供端」的 EWMA 延迟（α=0.3）、近期失败率、连续失败次数与在途并发；按最新活跃反馈置顶</p>
         </div>
         <div class="page-actions">
           <el-radio-group v-model="feedbackConsumerFilter" size="small">
-            <el-radio-button value="all">全部消费端</el-radio-button>
-            <el-radio-button value="bench-runner">压测引擎</el-radio-button>
-            <el-radio-button value="gateway-console">控制台调试</el-radio-button>
-            <el-radio-button value="order-consumer">订单消费端</el-radio-button>
+            <el-radio-button value="all">全部调用端</el-radio-button>
+            <el-radio-button value="bench-runner">压测调用端</el-radio-button>
+            <el-radio-button value="gateway-console">控制台调用端</el-radio-button>
+            <el-radio-button value="order-consumer">订单调用端</el-radio-button>
           </el-radio-group>
+          <el-checkbox v-model="onlySampledFeedback" size="small">仅看已有样本</el-checkbox>
           <span class="sync-pill">1.5s 同步</span>
           <el-button size="small" plain @click="handleResetRouting">清空反馈窗口</el-button>
         </div>
@@ -1108,26 +1123,26 @@ function stateLabel(state) {
         class="ewma-table"
         :data="filteredFeedbackRows"
         size="small"
-        max-height="280"
-        empty-text="发起 RPC 调用或压测后，此处实时显示各消费端对目标「方法 + 节点」的五项反馈指标"
+        max-height="320"
+        empty-text="发起 RPC 调用或压测后，此处实时按最新时间置顶显示各服务调用端对目标「方法 + 服务提供端」的五项体检指标"
       >
-        <el-table-column prop="client_label" label="消费端" min-width="76" show-overflow-tooltip />
+        <el-table-column prop="client_label" label="服务调用端" min-width="84" show-overflow-tooltip />
         <el-table-column prop="method" label="方法" min-width="56" class-name="mono" show-overflow-tooltip />
-        <el-table-column label="节点地址" width="106" class-name="mono tabular" show-overflow-tooltip>
+        <el-table-column label="服务提供端" width="106" class-name="mono tabular" show-overflow-tooltip>
           <template #default="{ row }">{{ row.host }}:{{ row.port }}</template>
         </el-table-column>
-        <el-table-column label="① EWMA" width="80" class-name="tabular">
+        <el-table-column label="① EWMA" width="78" class-name="tabular">
           <template #default="{ row }">{{ Number(row.avg_latency_ms).toFixed(2) }} ms</template>
         </el-table-column>
-        <el-table-column label="② 失败率" width="74" class-name="tabular">
+        <el-table-column label="② 失败率" width="72" class-name="tabular">
           <template #default="{ row }">{{ (Number(row.failure_rate) * 100).toFixed(1) }}%</template>
         </el-table-column>
-        <el-table-column prop="consecutive_failures" label="③ 连续失败" width="82" class-name="tabular" />
-        <el-table-column prop="inflight" label="④ 在途" width="66" class-name="tabular" />
+        <el-table-column prop="consecutive_failures" label="③ 连续失败" width="80" class-name="tabular" />
+        <el-table-column prop="inflight" label="④ 在途" width="64" class-name="tabular" />
         <el-table-column label="⑤ 反馈" width="68" class-name="tabular">
           <template #default="{ row }">{{ formatAgeMs(row.last_feedback_age_ms) }}</template>
         </el-table-column>
-        <el-table-column label="探测恢复状态" min-width="98">
+        <el-table-column label="探测恢复状态" min-width="96">
           <template #default="{ row }">
             <span class="status-pill" :class="stateLabel(row.state).pill" :title="stateLabel(row.state).text">
               {{ stateLabel(row.state).shortText }}
@@ -1143,23 +1158,23 @@ function stateLabel(state) {
         <h2 id="bench-history-heading" class="panel-title">历史压测实验归档</h2>
         <span class="sync-pill">MySQL benchmark_experiments 表</span>
       </div>
-      <el-table :data="historyRecords" size="small" max-height="260" empty-text="暂无历史压测记录">
-        <el-table-column prop="created_at" label="时间" width="175" class-name="mono tabular" />
-        <el-table-column prop="experiment_name" label="实验名称" min-width="140" show-overflow-tooltip />
-        <el-table-column prop="method" label="方法" width="105" class-name="mono" />
-        <el-table-column prop="routing" label="策略" width="105" />
-        <el-table-column label="规模" width="125" class-name="tabular">
+      <el-table class="bench-history-table" :data="historyRecords" size="small" max-height="260" empty-text="暂无历史压测记录">
+        <el-table-column prop="created_at" label="时间" width="144" class-name="mono tabular" show-overflow-tooltip />
+        <el-table-column prop="experiment_name" label="实验名称" min-width="92" show-overflow-tooltip />
+        <el-table-column prop="method" label="方法" width="76" class-name="mono" show-overflow-tooltip />
+        <el-table-column prop="routing" label="策略" width="84" />
+        <el-table-column label="规模" width="94" class-name="tabular">
           <template #default="{ row }">{{ row.concurrency }}线程 × {{ row.total_requests }}</template>
         </el-table-column>
-        <el-table-column label="QPS" width="92" class-name="tabular">
+        <el-table-column label="QPS" width="72" class-name="tabular">
           <template #default="{ row }"><strong>{{ Number(row.qps).toFixed(1) }}</strong></template>
         </el-table-column>
-        <el-table-column label="成功率" width="88" class-name="tabular">
+        <el-table-column label="成功率" width="68" class-name="tabular">
           <template #default="{ row }">
             {{ Number(row.success_rate ?? (row.total_requests ? (row.succeeded * 100 / row.total_requests) : 0)).toFixed(2) }}%
           </template>
         </el-table-column>
-        <el-table-column label="Avg / P99 (ms)" width="138" class-name="tabular">
+        <el-table-column label="Avg / P99 (ms)" min-width="110" class-name="tabular">
           <template #default="{ row }">{{ Number(row.avg_ms).toFixed(2) }} / {{ Number(row.p99_ms).toFixed(2) }}</template>
         </el-table-column>
       </el-table>
@@ -1369,17 +1384,20 @@ function stateLabel(state) {
   border-inline-start: 1px solid var(--border-hairline);
 }
 
-.ewma-table :deep(.el-table__cell > .cell) {
+.ewma-table :deep(.el-table__cell > .cell),
+.bench-history-table :deep(.el-table__cell > .cell) {
   padding-inline: 0.25rem;
   font-size: 0.8125rem;
 }
 
-.ewma-table :deep(th.el-table__cell > .cell) {
+.ewma-table :deep(th.el-table__cell > .cell),
+.bench-history-table :deep(th.el-table__cell > .cell) {
   font-size: 0.75rem;
   white-space: nowrap;
 }
 
-.ewma-table :deep(.mono.el-table__cell > .cell) {
+.ewma-table :deep(.mono.el-table__cell > .cell),
+.bench-history-table :deep(.mono.el-table__cell > .cell) {
   font-size: 0.75rem;
 }
 

@@ -89,11 +89,11 @@ onUnmounted(() => {
     <header class="page-header">
       <div>
         <h1 class="page-title">系统总览</h1>
-        <p class="page-subtitle">实时汇聚注册中心、多消费者 RPC 链路、服务节点运行指标与 Pub/Sub 主题总线的连通状态。</p>
+        <p class="page-subtitle">实时汇聚注册中心、多服务调用端 RPC 链路、服务提供端运行指标与 Pub/Sub 主题总线的连通状态。</p>
       </div>
       <div class="page-actions">
         <span v-if="updated" class="sync-pill mono">同步 {{ updated }}</span>
-        <el-button @click="router.push('/discovery')">节点健康治理</el-button>
+        <el-button @click="router.push('/discovery')">节点池与服务发现</el-button>
         <el-button type="primary" :loading="loading" @click="refresh">刷新总览</el-button>
       </div>
     </header>
@@ -173,62 +173,6 @@ onUnmounted(() => {
       />
     </section>
 
-    <!-- 快捷动态扩缩容栏（含节点运行期 Collector 实时指标） -->
-    <section v-if="overview.nodes?.length" class="panel" aria-labelledby="nodes-heading">
-      <div class="panel-header">
-        <div>
-          <h2 id="nodes-heading" class="panel-title">集群动态扩缩容管理</h2>
-          <p class="panel-sub">点击「上线」或「下线」可实时启停服务实例，并同步展示各节点 60s 运行期吞吐与 P99</p>
-        </div>
-        <span class="mono sync-pill">scripts/node_ctl.sh start 8087</span>
-      </div>
-
-      <div class="setting-list">
-        <div v-for="n in overview.nodes" :key="n.port" class="setting-row">
-          <div class="setting-row-main">
-            <span
-              class="setting-row-icon status-chip"
-              :class="!n.online ? 'status-idle' : n.fault_mode === 'failing' ? 'status-err' : n.fault_mode === 'slow' ? 'status-warn' : 'status-ok'"
-              :aria-label="n.online ? '在线' : '待命'"
-            >
-              {{ !n.online ? '○' : n.fault_mode === 'failing' ? '✕' : n.fault_mode === 'slow' ? '▲' : '●' }}
-            </span>
-            <div class="node-info-col">
-              <div class="setting-row-title" :style="!n.online ? 'color: var(--text-secondary);' : undefined">
-                <span>{{ n.label }}</span>
-                <span class="mono tabular node-addr-text">127.0.0.1:{{ n.port }}</span>
-                <span v-if="n.online && n.fault_mode === 'slow'" class="status-pill pill-warn tabular">
-                  ▲ 慢节点 +{{ n.delay_ms }}ms
-                </span>
-                <span v-else-if="n.online && n.fault_mode === 'failing'" class="status-pill pill-err tabular">
-                  ✕ 故障注入 {{ n.fail_rate }}%
-                </span>
-                <span v-else-if="!n.online" class="status-pill pill-idle">备用待命</span>
-              </div>
-              <div class="setting-row-desc tabular">
-                {{ n.online
-                  ? `已注册 ${n.method_count} 个方法${n.pid ? ` (PID ${n.pid})` : ''} · 60s 均吞吐 ${(n.qps_60s || 0).toFixed(1)} QPS · 均耗 ${(n.avg_ms || 0).toFixed(2)} ms · P99 ${(n.p99_ms || 0).toFixed(2)} ms`
-                  : '未启动 · 点击右侧「上线」可随时拉起并自动向 RegisterServer 注册' }}
-              </div>
-            </div>
-          </div>
-          <div class="setting-row-actions">
-            <el-button
-              v-if="n.managed"
-              size="small"
-              :type="n.online ? 'danger' : 'primary'"
-              :plain="n.online"
-              :loading="nodeBusyPort === n.port"
-              @click="toggleNode(n)"
-            >
-              {{ n.online ? '下线' : '上线' }}
-            </el-button>
-            <span v-else class="status-pill pill-warn">外部进程</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <!-- 最近变更事件 & 最近压测记录 -->
     <div class="overview-grid">
       <section class="panel" aria-labelledby="recent-events-heading">
@@ -278,15 +222,6 @@ onUnmounted(() => {
   font-size: 0.9375rem;
   font-weight: 400;
   color: var(--text-muted);
-}
-
-.node-info-col {
-  min-inline-size: 0;
-}
-
-.node-addr-text {
-  font-size: 0.84375rem;
-  color: var(--text-secondary);
 }
 
 .overview-grid {

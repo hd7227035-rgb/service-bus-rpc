@@ -148,9 +148,9 @@ void serveTopicControl(int http_port, int topic_tcp_port,
                         bool ok = false;
                         if (client && client->connected()) {
                             if (path == "/create-topic") {
-                                ok = client->topicCreate(topic);
+                                ok = client->topicCreate(topic, "TopicServer 控制台");
                             } else if (path == "/delete-topic") {
-                                ok = client->topicRemove(topic);
+                                ok = client->topicRemove(topic, "TopicServer 控制台");
                             } else {
                                 if (!body["message"].isString() || body["message"].asString().size() > 1024) {
                                     res.result(http::status::bad_request);
@@ -159,7 +159,8 @@ void serveTopicControl(int http_port, int topic_tcp_port,
                                     http::write(stream, res);
                                     return;
                                 }
-                                ok = client->topicPublish(topic, body["message"].asString());
+                                const bool no_local = body.get("no_local", false).asBool();
+                                ok = client->topicPublish(topic, body["message"].asString(), "TopicServer 控制台", no_local);
                             }
                         }
                         Json::Value out(Json::objectValue);

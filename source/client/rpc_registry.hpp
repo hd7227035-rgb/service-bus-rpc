@@ -113,7 +113,8 @@ namespace myrpc {
                 std::unique_lock<std::mutex> lock(_mutex);
                 return chooseHostUnlocked(strategy, true);
             }
-            void recordFeedback(const Address &host, double latency_ms, bool success, bool decrement_inflight = true){
+            void recordFeedback(const Address &host, double latency_ms, bool success,
+                                bool decrement_inflight = true, bool count_as_node_failure = true){
                 std::unique_lock<std::mutex> lock(_mutex);
                 auto now = std::chrono::steady_clock::now();
                 for (size_t i = 0; i < _hosts.size(); ++i){
@@ -121,6 +122,14 @@ namespace myrpc {
                     auto &m = _metrics[i];
                     if (decrement_inflight && m.inflight > 0) --m.inflight;
                     bool was_probing = (m.state == NodeHealthState::Probing) || m.probe_inflight;
+                    // 客户端入参校验失败（RCODE_INVALID_PARAMS）属于调用方传参问题，仅释放并发槽位，不惩罚健康服务节点
+                    if (!success && !count_as_node_failure) {
+                        if (was_probing) {
+                            m.probe_inflight = false;
+                            m.state = NodeHealthState::PendingProbe;
+                        }
+                        break;
+                    }
                     m.probe_inflight = false;
                     m.has_feedback = true;
                     m.last_feedback_at = now;
@@ -345,7 +354,7 @@ namespace myrpc {
                 return discoverInternal(conn, method, host, strategy, true);
             }
             void recordFeedback(const std::string &method, const Address &host, double latency_ms,
-                                bool success, bool decrement_inflight = true){
+                                bool success, bool decrement_inflight = true, bool count_as_node_failure = true){
                 MethodHost::ptr mh;
                 {
                     std::unique_lock<std::mutex> lock(_mutex);
@@ -353,7 +362,7 @@ namespace myrpc {
                     if (it == _method_hosts.end()) return;
                     mh = it->second;
                 }
-                mh->recordFeedback(host, latency_ms, success, decrement_inflight);
+                mh->recordFeedback(host, latency_ms, success, decrement_inflight, count_as_node_failure);
             }
             std::map<std::string, std::vector<HostFeedback>> feedbackSnapshot(){
                 std::map<std::string, MethodHost::ptr> copy;

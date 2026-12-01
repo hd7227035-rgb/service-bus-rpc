@@ -13,13 +13,17 @@ namespace myrpc{
             using JsonRspFuture = std::future<Json::Value>;
             using JsonRspCallBack = std::function<void(const Json::Value &)>;
             using JsonStatusCallBack = std::function<void(bool, const Json::Value &)>;
+            using JsonRCodeStatusCallBack = std::function<void(bool, RCode, const Json::Value &)>;
             RpcCaller(const Requestor::ptr &requestor)
                 : _requestor(requestor)
             {}
 
             // 同步调用 等待获取到响应结果后才返回
             bool call(const BaseConnection::ptr &conn, const std::string &method, 
-                    const Json::Value &params, Json::Value &result){
+                    const Json::Value &params, Json::Value &result, RCode *out_rcode = nullptr){
+                auto set_code = [out_rcode](RCode code) {
+                    if (out_rcode) *out_rcode = code;
+                };
                 // 1.组织请求
                 auto req_msg = MessageFactory::create<RpcRequest>();
                 req_msg->setMethod(method);
@@ -32,6 +36,7 @@ namespace myrpc{
                 bool ret = _requestor->send(conn, std::dynamic_pointer_cast<BaseMessage>(req_msg), msg);
                 if (ret == false){
                     client_logger->ERROR("发送同步 RPC 请求失败!");
+                    set_code((!conn || !conn->connected()) ? RCode::RCODE_DISCONNECTED : RCode::RCODE_INTERNAL_ERROR);
                     return false;   
                 }
                 // 3. 获取最终结果
@@ -39,12 +44,15 @@ namespace myrpc{
                 auto rsp_msg = std::dynamic_pointer_cast<RpcResponse>(msg);
                 if (rsp_msg.get() == nullptr){
                     client_logger->ERROR("RPC 响应类型转换失败!");
+                    set_code(RCode::RCODE_PARSE_FATLED);
                     return false;
                 }  
                 if (rsp_msg->getRCode() != RCode::RCODE_OK){
                     client_logger->ERROR("RPC 请求出错 -> ID: %s, 原因: %s", msg->getMsgId().c_str(), errReason(rsp_msg->getRCode()).c_str());
+                    set_code(rsp_msg->getRCode());
                     return false;
                 }
+                set_code(RCode::RCODE_OK);
                 result = rsp_msg->getResult();
                 return true;
             }
@@ -96,6 +104,13 @@ namespace myrpc{
             // 带成功状态通知的异步回调调用（供 RpcClient 统一采集延迟与成功/失败反馈）
             bool callWithStatus(const BaseConnection::ptr &conn, const std::string &method,
                 const Json::Value &params, const JsonStatusCallBack &user_cb){
+                return callWithRCodeStatus(conn, method, params,
+                    [user_cb](bool ok, RCode, const Json::Value &val) { user_cb(ok, val); });
+            }
+
+            // 带精确 RCode 响应码的异步回调调用（便于识别参数校验失败与服务端故障）
+            bool callWithRCodeStatus(const BaseConnection::ptr &conn, const std::string &method,
+                const Json::Value &params, const JsonRCodeStatusCallBack &user_cb){
                 auto req_msg = MessageFactory::create<RpcRequest>();
                 req_msg->setMethod(method);
                 req_msg->setMsgId(UuId::uuId());
@@ -103,11 +118,15 @@ namespace myrpc{
                 req_msg->setParameters(params);
                 Requestor::ReqCallBack cb = [user_cb](const BaseMessage::ptr &msg){
                     auto rsp_msg = std::dynamic_pointer_cast<RpcResponse>(msg);
-                    if (rsp_msg.get() == nullptr || rsp_msg->getRCode() != RCode::RCODE_OK){
-                        user_cb(false, Json::Value());
+                    if (rsp_msg.get() == nullptr){
+                        user_cb(false, RCode::RCODE_DISCONNECTED, Json::Value());
                         return;
                     }
-                    user_cb(true, rsp_msg->getResult());
+                    if (rsp_msg->getRCode() != RCode::RCODE_OK){
+                        user_cb(false, rsp_msg->getRCode(), Json::Value());
+                        return;
+                    }
+                    user_cb(true, RCode::RCODE_OK, rsp_msg->getResult());
                 };
                 bool ret = _requestor->send(conn, std::dynamic_pointer_cast<BaseMessage>(req_msg), cb);
                 if (ret == false){
