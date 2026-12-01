@@ -15,6 +15,7 @@ const overview = ref({
   node_count: 0,
   providers: [],
   nodes: [],
+  consumers: [],
   storage: 'memory',
   topic_server: { online: false, topic_count: 0, connected_subscribers: 0 },
   topic_clients: [],
@@ -61,6 +62,16 @@ async function toggleNode(node) {
   }
 }
 
+async function resetConsumer(clientId) {
+  try {
+    await api.resetRouting(clientId)
+    ElMessage.success(`已重置 ${clientId} 的自适应选路反馈窗口`)
+    await refresh()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
 onMounted(() => {
   refresh()
   timer = setInterval(refresh, 3000)
@@ -78,7 +89,7 @@ onUnmounted(() => {
     <header class="page-header">
       <div>
         <h1 class="page-title">系统总览</h1>
-        <p class="page-subtitle">实时汇聚注册中心、微服务 RPC 节点集群与 Pub/Sub 主题总线的连通状态，支持 2D / 3D 视图切换。</p>
+        <p class="page-subtitle">实时汇聚注册中心、多消费者 RPC 链路、服务节点运行指标与 Pub/Sub 主题总线的连通状态。</p>
       </div>
       <div class="page-actions">
         <span v-if="updated" class="sync-pill mono">同步 {{ updated }}</span>
@@ -111,7 +122,7 @@ onUnmounted(() => {
         <span
           class="kpi-value status-chip"
           :class="overview.topic_server?.online ? 'status-ok' : 'status-err'"
-          style="font-size: 1.25rem; margin-block: 0.125rem;"
+          style="font-size: 1.3125rem; margin-block: 0.125rem;"
         >
           <svg v-if="overview.topic_server?.online" width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
             <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
@@ -129,7 +140,7 @@ onUnmounted(() => {
       </div>
       <div class="kpi-cell">
         <span class="kpi-label">持久化存储</span>
-        <span class="kpi-value" style="font-size: 1.25rem; margin-block: 0.125rem;">
+        <span class="kpi-value" style="font-size: 1.3125rem; margin-block: 0.125rem;">
           {{ overview.storage === 'mysql' ? 'MySQL' : '内存模式' }}
         </span>
         <span class="kpi-meta tabular">
@@ -142,8 +153,8 @@ onUnmounted(() => {
     <section class="panel" aria-labelledby="topo-heading">
       <div class="panel-header">
         <div>
-          <h2 id="topo-heading" class="panel-title">服务架构拓扑</h2>
-          <p class="panel-sub">实时反映节点上下线与故障注入状态，支持 2D / 3D 视图一键切换</p>
+          <h2 id="topo-heading" class="panel-title">服务架构拓扑与通信链路</h2>
+          <p class="panel-sub">控制面与数据面分离展示 · 支持 2D 聚焦透视、3D 空间分层与框架通信原理视图切换</p>
         </div>
         <div class="page-actions">
           <el-button size="small" @click="router.push('/rpc')">RPC 调用调试</el-button>
@@ -152,17 +163,22 @@ onUnmounted(() => {
       </div>
       <TopologyCanvas
         :nodes="overview.nodes || []"
+        :consumers="overview.consumers || []"
         :topic-server="overview.topic_server"
         :topic-clients="overview.topic_clients || []"
+        :busy-port="nodeBusyPort"
+        @toggle-node="toggleNode"
+        @navigate="(p) => router.push(p)"
+        @reset-consumer="resetConsumer"
       />
     </section>
 
-    <!-- 快捷动态扩缩容栏（极简单行列表） -->
+    <!-- 快捷动态扩缩容栏（含节点运行期 Collector 实时指标） -->
     <section v-if="overview.nodes?.length" class="panel" aria-labelledby="nodes-heading">
       <div class="panel-header">
         <div>
           <h2 id="nodes-heading" class="panel-title">集群动态扩缩容管理</h2>
-          <p class="panel-sub">点击「上线」或「下线」可实时启停服务实例，并同步驱动上方拓扑刷新</p>
+          <p class="panel-sub">点击「上线」或「下线」可实时启停服务实例，并同步展示各节点 60s 运行期吞吐与 P99</p>
         </div>
         <span class="mono sync-pill">scripts/node_ctl.sh start 8087</span>
       </div>
@@ -191,7 +207,7 @@ onUnmounted(() => {
               </div>
               <div class="setting-row-desc tabular">
                 {{ n.online
-                  ? `已注册 ${n.method_count} 个方法 · 运行中${n.pid ? ` (PID ${n.pid})` : ''}`
+                  ? `已注册 ${n.method_count} 个方法${n.pid ? ` (PID ${n.pid})` : ''} · 60s 均吞吐 ${(n.qps_60s || 0).toFixed(1)} QPS · 均耗 ${(n.avg_ms || 0).toFixed(2)} ms · P99 ${(n.p99_ms || 0).toFixed(2)} ms`
                   : '未启动 · 点击右侧「上线」可随时拉起并自动向 RegisterServer 注册' }}
               </div>
             </div>
@@ -221,12 +237,12 @@ onUnmounted(() => {
           <el-button link type="primary" @click="router.push('/discovery')">全部记录</el-button>
         </div>
         <el-table :data="overview.events" size="small" max-height="255" empty-text="暂无节点变更事件">
-          <el-table-column prop="occurred_at" label="时间" width="168" class-name="mono tabular" />
+          <el-table-column prop="occurred_at" label="时间" width="172" class-name="mono tabular" />
           <el-table-column prop="method" label="服务方法" min-width="110" show-overflow-tooltip />
-          <el-table-column label="节点" width="132" class-name="mono tabular">
+          <el-table-column label="节点" width="136" class-name="mono tabular">
             <template #default="{ row }">{{ row.host }}:{{ row.port }}</template>
           </el-table-column>
-          <el-table-column label="事件" width="84">
+          <el-table-column label="事件" width="88">
             <template #default="{ row }">
               <span class="status-pill" :class="row.type === 'online' ? 'pill-ok' : 'pill-err'">
                 {{ row.type === 'online' ? '● 上线' : '✕ 下线' }}
@@ -243,12 +259,12 @@ onUnmounted(() => {
         </div>
         <el-table :data="overview.benchmarks" size="small" max-height="255" empty-text="暂未运行过压测实验">
           <el-table-column prop="method" label="方法" min-width="100" class-name="mono" show-overflow-tooltip />
-          <el-table-column prop="routing" label="策略" width="102" />
-          <el-table-column prop="concurrency" label="并发" width="58" class-name="tabular" />
+          <el-table-column prop="routing" label="策略" width="106" />
+          <el-table-column prop="concurrency" label="并发" width="60" class-name="tabular" />
           <el-table-column label="QPS" width="88" class-name="tabular">
             <template #default="{ row }">{{ Number(row.qps).toFixed(0) }}</template>
           </el-table-column>
-          <el-table-column label="P99 (ms)" width="90" class-name="tabular">
+          <el-table-column label="P99 (ms)" width="92" class-name="tabular">
             <template #default="{ row }">{{ Number(row.p99_ms).toFixed(2) }}</template>
           </el-table-column>
         </el-table>
@@ -259,7 +275,7 @@ onUnmounted(() => {
 
 <style scoped>
 .kpi-sub-num {
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   font-weight: 400;
   color: var(--text-muted);
 }
@@ -269,7 +285,7 @@ onUnmounted(() => {
 }
 
 .node-addr-text {
-  font-size: 0.78125rem;
+  font-size: 0.84375rem;
   color: var(--text-secondary);
 }
 

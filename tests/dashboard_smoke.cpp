@@ -95,13 +95,54 @@ int main() {
         assert(adaptive.chooseHost(myrpc::client::RoutingStrategy::Adaptive) == fast);
     }
 
-    // 验证新增只读 API (/api/overview, /api/benchmark/history, /api/routing/feedback)
+    // 验证冷却到期后限量单请求探测锁 (Probing) 与成功恢复 (Healthy) + EWMA 更新
+    adaptive.recordFeedback(fast, 3.0, true, false);
+    for (const auto& item : adaptive.feedbackSnapshot()) {
+        if (item.host == fast) {
+            // 1.0 -> 0.3 * 3.0 + 0.7 * 1.0 = 1.6
+            assert(item.avg_latency_ms > 1.55 && item.avg_latency_ms < 1.65);
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2050));
+    // 到期后第 1 个请求进入 Probing 放行给 bad，同时紧接着的第 2 个并发请求受探测锁保护直接走 fast
+    assert(adaptive.beginCall(myrpc::client::RoutingStrategy::Adaptive) == bad);
+    assert(adaptive.beginCall(myrpc::client::RoutingStrategy::Adaptive) == fast);
+    // 模拟探测请求成功返回：清除历史失败窗口并恢复 Healthy
+    adaptive.recordFeedback(bad, 1.2, true, true);
+    for (const auto& item : adaptive.feedbackSnapshot()) {
+        if (item.host == bad) {
+            assert(item.state == myrpc::client::NodeHealthState::Healthy);
+            assert(item.consecutive_failures == 0);
+            assert(item.failure_rate == 0.0);
+        }
+    }
+
+    // 验证多消费者 MultiRpcInvoker 与新增 API (/api/overview, /api/consumers, /api/benchmark/history, /api/topics/:t/messages)
     Request overview{http::verb::get, "/api/overview", 11};
     auto ov_res = handle(overview, store, live, "");
     assert(ov_res.result_int() == 200 && ov_res.body().find("\"method_count\":1") != std::string::npos);
 
+    Request consumers{http::verb::get, "/api/consumers", 11};
+    assert(handle(consumers, store, live, "").result_int() == 200);
+
     Request bench_hist{http::verb::get, "/api/benchmark/history", 11};
     assert(handle(bench_hist, store, live, "").result_int() == 200);
+
+    Request topic_msgs{http::verb::get, "/api/topics/orders/messages", 11};
+    assert(handle(topic_msgs, store, live, "").result_int() == 200);
+
+    std::string captured_cid;
+    MultiRpcInvoker multi = [&captured_cid](const std::string& cid, const std::string&, const Json::Value&,
+                                            const std::string&, myrpc::Address& addr, myrpc::client::RoutingStrategy) {
+        captured_cid = cid;
+        addr = {"127.0.0.1", 8083};
+        return RpcResult{200, "", Json::Value(42)};
+    };
+    post.body() = R"({"clientId":"order-consumer","method":"add","params":{"a":1,"b":2},"callType":"sync"})";
+    auto m_res = handle(post, store, live, "", {}, {}, nullptr, nullptr, multi);
+    assert(m_res.result_int() == 200 && captured_cid == "order-consumer");
+    post.body() = R"({"clientId":"unknown-cli","method":"add","params":{},"callType":"sync"})";
+    assert(handle(post, store, live, "", {}, {}, nullptr, nullptr, multi).result_int() == 400);
 
     std::cout << "adaptive routing & extended dashboard smoke passed\n";
 }

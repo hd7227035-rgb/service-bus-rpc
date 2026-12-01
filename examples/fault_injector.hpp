@@ -1,10 +1,12 @@
 #pragma once
 // 演示节点故障/延迟注入器（仅用于毕业设计“自适应选路对照实验”，不影响核心框架代码）
+#include "source/metrics/collector.hpp"
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
 #include <jsoncpp/json/json.h>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <string>
@@ -15,6 +17,9 @@ class FaultInjector {
 public:
     explicit FaultInjector(int rpc_port) : rpc_port_(rpc_port) {}
 
+    void setCollector(std::shared_ptr<metrics::Collector> collector) {
+        collector_ = std::move(collector);
+    }
     void setConfig(int delay_ms, int fail_rate) {
         delay_ms_.store(std::max(0, std::min(delay_ms, 2000)));
         fail_rate_.store(std::max(0, std::min(fail_rate, 100)));
@@ -71,6 +76,12 @@ public:
                                 out["delay_ms"] = delayMs();
                                 out["fail_rate"] = failRate();
                                 out["mode"] = failRate() > 0 ? "failing" : (delayMs() > 0 ? "slow" : "normal");
+                                out["metrics"] = metricsSummaryJson();
+                                Json::StreamWriterBuilder w; w["indentation"] = "";
+                                res.body() = Json::writeString(w, out);
+                            } else if (path == "/metrics" && req.method() == http::verb::get) {
+                                Json::Value out = metricsSummaryJson();
+                                out["port"] = rpc_port_;
                                 Json::StreamWriterBuilder w; w["indentation"] = "";
                                 res.body() = Json::writeString(w, out);
                             } else if (path == "/fault" && req.method() == http::verb::post) {
@@ -106,8 +117,42 @@ public:
     }
 
 private:
+    Json::Value metricsSummaryJson() const {
+        Json::Value summary(Json::objectValue);
+        double total_qps = 0.0;
+        double weighted_lat = 0.0;
+        double max_p99 = 0.0;
+        uint64_t total_calls = 0;
+        uint64_t success_calls = 0;
+        Json::Value methods(Json::objectValue);
+        if (collector_) {
+            for (const auto& [name, st] : collector_->snapshot()) {
+                Json::Value m(Json::objectValue);
+                m["total"] = Json::UInt64(st.total);
+                m["success"] = Json::UInt64(st.success);
+                m["avg_ms"] = st.avg_ms;
+                m["qps_60s"] = st.qps_60s;
+                m["p99_ms"] = st.p99_ms;
+                methods[name] = m;
+                total_qps += st.qps_60s;
+                weighted_lat += st.avg_ms * static_cast<double>(st.total);
+                max_p99 = std::max(max_p99, st.p99_ms);
+                total_calls += st.total;
+                success_calls += st.success;
+            }
+        }
+        summary["qps_60s"] = total_qps;
+        summary["avg_ms"] = total_calls > 0 ? (weighted_lat / static_cast<double>(total_calls)) : 0.0;
+        summary["p99_ms"] = max_p99;
+        summary["total_calls"] = Json::UInt64(total_calls);
+        summary["success_calls"] = Json::UInt64(success_calls);
+        summary["methods"] = methods;
+        return summary;
+    }
+
     int rpc_port_;
     std::atomic<int> delay_ms_{0};
     std::atomic<int> fail_rate_{0};
+    std::shared_ptr<metrics::Collector> collector_;
 };
 } // namespace myrpc::demo

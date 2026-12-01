@@ -12,9 +12,10 @@ import './style.css'
 // 抑制 Chromium / Element Plus 表格动态缩放触发的无害 ResizeObserver 循环告警
 window.addEventListener('error', (e) => {
   if (e.message && e.message.includes('ResizeObserver loop')) {
+    e.preventDefault()
     e.stopImmediatePropagation()
   }
-})
+}, true)
 
 const app = createApp(App)
 

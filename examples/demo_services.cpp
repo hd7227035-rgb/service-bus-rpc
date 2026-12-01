@@ -16,10 +16,12 @@ int main(int argc, char** argv) {
     int port = std::atoi(argv[2]), registry = std::atoi(argv[3]);
     if (port < 1 || port > 65535 || registry < 1 || registry > 65535) return 1;
 
+    auto collector = std::make_shared<myrpc::metrics::Collector>();
     auto fault = std::make_shared<myrpc::demo::FaultInjector>(port);
+    fault->setCollector(collector);
     fault->startControlHttp();
 
-    myrpc::server::RpcServer server({"127.0.0.1", port}, true, {"127.0.0.1", registry});
+    myrpc::server::RpcServer server({"127.0.0.1", port}, true, {"127.0.0.1", registry}, collector);
     using myrpc::server::VType;
 
     auto wrap_cb = [fault](auto fn) {

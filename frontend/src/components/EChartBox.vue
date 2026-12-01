@@ -16,6 +16,18 @@ function renderChart() {
   chart.setOption(props.option, { notMerge: true })
 }
 
+function getDataURL(opts = {}) {
+  if (!chart) return ''
+  return chart.getDataURL({
+    type: 'png',
+    pixelRatio: 2,
+    backgroundColor: '#ffffff',
+    ...opts
+  })
+}
+
+defineExpose({ getDataURL })
+
 onMounted(() => {
   if (!container.value) return
   chart = echarts.init(container.value)

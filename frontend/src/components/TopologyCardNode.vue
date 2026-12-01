@@ -7,9 +7,18 @@ defineProps({
 </script>
 
 <template>
-  <div class="topo-card" :class="[`role-${data.role}`, `state-${data.status}`]">
-    <Handle type="target" :position="Position.Top" class="topo-handle" />
-    <Handle type="target" :position="Position.Left" class="topo-handle" />
+  <div
+    class="topo-card"
+    :class="[
+      `role-${data.role}`,
+      `state-${data.status}`,
+      { 'is-selected': data.selected, 'is-dimmed': data.dimmed }
+    ]"
+  >
+    <Handle id="t-top" type="target" :position="Position.Top" class="topo-handle" />
+    <Handle id="s-top" type="source" :position="Position.Top" class="topo-handle topo-handle-ghost" />
+    <Handle id="t-left" type="target" :position="Position.Left" class="topo-handle" />
+    <Handle id="s-left" type="source" :position="Position.Left" class="topo-handle topo-handle-ghost" />
 
     <div class="topo-card-head">
       <span class="topo-dot" :class="`dot-${data.status}`" aria-hidden="true"></span>
@@ -17,28 +26,45 @@ defineProps({
       <span v-if="data.badge" class="topo-badge" :class="`badge-${data.status}`">{{ data.badge }}</span>
     </div>
     <div class="topo-addr mono tabular">{{ data.subtitle }}</div>
-    <div v-if="data.meta" class="topo-meta">{{ data.meta }}</div>
+    <div v-if="data.meta" class="topo-meta tabular">{{ data.meta }}</div>
 
-    <Handle type="source" :position="Position.Bottom" class="topo-handle" />
-    <Handle type="source" :position="Position.Right" class="topo-handle" />
+    <Handle id="s-bottom" type="source" :position="Position.Bottom" class="topo-handle" />
+    <Handle id="t-bottom" type="target" :position="Position.Bottom" class="topo-handle topo-handle-ghost" />
+    <Handle id="s-right" type="source" :position="Position.Right" class="topo-handle" />
+    <Handle id="t-right" type="target" :position="Position.Right" class="topo-handle topo-handle-ghost" />
   </div>
 </template>
 
 <style scoped>
 .topo-card {
-  min-width: 11.25rem;
-  max-width: 13.75rem;
+  min-width: 11.75rem;
+  max-width: 14rem;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: 8px;
   padding: 0.625rem 0.75rem;
   box-shadow: var(--shadow-raised);
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.18s ease, transform 0.14s ease;
 }
 
 .topo-card:hover {
   border-color: var(--border-control);
   box-shadow: 0 3px 10px rgba(16, 24, 40, 0.1);
+}
+
+.topo-card.is-selected {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px rgba(11, 87, 208, 0.25), 0 4px 14px rgba(11, 87, 208, 0.14);
+}
+
+.topo-card.is-dimmed {
+  opacity: 0.22;
+}
+
+.role-consumer {
+  border-color: #c2d7fa;
+  border-left: 3px solid var(--accent);
 }
 
 .role-gateway {
@@ -136,7 +162,7 @@ defineProps({
 }
 
 .topo-title {
-  font-size: 0.78125rem;
+  font-size: 0.84375rem;
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
@@ -146,9 +172,9 @@ defineProps({
 }
 
 .topo-badge {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  padding: 0.0625rem 0.375rem;
+  padding: 0.0625rem 0.4375rem;
   border-radius: 999px;
   flex-shrink: 0;
 }
@@ -174,16 +200,19 @@ defineProps({
 }
 
 .topo-addr {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--text-secondary);
 }
 
 .topo-meta {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   margin-block-start: 0.3125rem;
   padding-block-start: 0.3125rem;
   border-block-start: 1px dashed var(--border-hairline);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topo-handle {
@@ -191,5 +220,10 @@ defineProps({
   height: 6px !important;
   background: var(--border-control) !important;
   border: 1.5px solid #ffffff !important;
+}
+
+.topo-handle-ghost {
+  opacity: 0 !important;
+  pointer-events: none;
 }
 </style>

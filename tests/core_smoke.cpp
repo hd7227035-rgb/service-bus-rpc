@@ -111,5 +111,80 @@ int main() {
     assert(stats.at("add").qps_60s > 0 && stats.at("add").avg_ms >= 0);
     assert(stats.at("add").p99_ms >= 0);
 
-    std::cout << "协议、服务注册/发现/下线、RPC 成功/参数错误通过\n";
+    // 验证 LVProtocal 对超大/负数帧头的立即截断防御
+    {
+        muduo::net::Buffer bad_buf;
+        bad_buf.appendInt32(1 << 20); // 1MB > 64KB
+        auto wrapped = BufferFactory::create<MuduoBuffer>(&bad_buf);
+        LVProtocal proto;
+        assert(proto.canProcessed(wrapped));
+        BaseMessage::ptr out_msg;
+        assert(!proto.onMessage(wrapped, out_msg));
+    }
+
+    // 验证 Requestor 异步/回调超时清理释放资源并回调通知失败
+    {
+        client::Requestor req;
+        auto dummy_conn = std::make_shared<FakeConnection>();
+        auto dummy_msg = MessageFactory::create<RpcRequest>();
+        dummy_msg->setMsgId("timeout-async-1");
+        dummy_msg->setMsgType(MsgType::REQ_RPC);
+        dummy_msg->setMethod("add");
+        client::Requestor::AsyncFuture fut;
+        assert(req.send(dummy_conn, dummy_msg, fut));
+
+        bool cb_called = false;
+        bool cb_null = false;
+        auto dummy_cb_msg = MessageFactory::create<RpcRequest>();
+        dummy_cb_msg->setMsgId("timeout-cb-1");
+        dummy_cb_msg->setMsgType(MsgType::REQ_RPC);
+        dummy_cb_msg->setMethod("add");
+        assert(req.send(dummy_conn, dummy_cb_msg, [&](const BaseMessage::ptr& m) {
+            cb_called = true;
+            cb_null = (m == nullptr);
+        }));
+        assert(req.pruneExpired(0) == 2);
+        assert(cb_called && cb_null);
+        bool threw = false;
+        try { fut.get(); } catch (...) { threw = true; }
+        assert(threw);
+    }
+
+    // 验证 TopicManager 创建、订阅、广播与断线自动清理
+    {
+        server::TopicManager tm;
+        auto sub_conn = std::make_shared<FakeConnection>();
+        auto make_topic_req = [](const std::string& id, TopicOpType op, const std::string& key, const std::string& body = "") {
+            auto r = MessageFactory::create<TopicRequest>();
+            r->setMsgId(id);
+            r->setMsgType(MsgType::REQ_TOPIC);
+            r->setTopicOptype(op);
+            r->setTopicKey(key);
+            if (!body.empty()) r->setTopicMsg(body);
+            return r;
+        };
+        auto c_req = make_topic_req("t1", TopicOpType::TOPIC_CREATE, "orders");
+        tm.onTopicRequest(sub_conn, c_req);
+        auto s_req = make_topic_req("t2", TopicOpType::TOPIC_SUBSCRIBE, "orders");
+        tm.onTopicRequest(sub_conn, s_req);
+        auto p_req = make_topic_req("t3", TopicOpType::TOPIC_PUBLISH, "orders", "hello");
+        tm.onTopicRequest(sub_conn, p_req);
+        assert(tm.liveSnapshot().size() == 1 && tm.liveSnapshot()[0].messages == 1);
+        assert(tm.connectedSubscribers() == 1);
+        tm.onConnshutdown(sub_conn);
+        assert(tm.connectedSubscribers() == 0);
+        assert(tm.liveSnapshot()[0].subscribers == 0);
+    }
+
+    // 验证 MuduoClient 对未监听端口连接不会死锁
+    {
+        auto t0 = std::chrono::steady_clock::now();
+        MuduoClient bad_client("127.0.0.1", 59999);
+        bad_client.connect();
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        assert(!bad_client.connected() && elapsed < 3500);
+    }
+
+    std::cout << "协议、服务注册/发现/下线、RPC 成功/参数错误、主题与超时防死锁通过\n";
 }

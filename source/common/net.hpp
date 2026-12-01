@@ -12,6 +12,8 @@
 #include <unordered_map>
 #include <thread>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include "detail.hpp"
 #include "abstract.hpp"
 #include "fields.hpp"
@@ -65,7 +67,10 @@ namespace myrpc{
                 return false;
             }
             int32_t total_len = buf->peekInt32();
-            if (buf->readableBytes() < (total_len + lenFieldslength)){
+            if (total_len < 0 || static_cast<size_t>(total_len) > kMaxFrameBytes) {
+                return true;
+            }
+            if (buf->readableBytes() < (static_cast<size_t>(total_len) + lenFieldslength)){
                 return false;
             }
             return true;
@@ -74,6 +79,11 @@ namespace myrpc{
             // 消息处理时默认视为缓冲区至少存在一条可处理的完整消息
             // 1.获取各个字段的长度
             int32_t total_len = buf->readInt32();
+            if (total_len < static_cast<int32_t>(mtypeFieldslength + idlenFieldslength) ||
+                static_cast<size_t>(total_len) > kMaxFrameBytes) {
+                root_logger->ERROR("收到越界的消息长度字段! total_len=%d", total_len);
+                return false;
+            }
             MsgType mtype = static_cast<MsgType>(buf->readInt32());
             int32_t idlen = buf->readInt32();
             if (idlen < 0 || total_len < (mtypeFieldslength + idlenFieldslength + idlen)){
@@ -125,6 +135,7 @@ namespace myrpc{
         }
 
     private:
+        static constexpr size_t kMaxFrameBytes = (1 << 16);
         const size_t lenFieldslength = 4;
         const size_t mtypeFieldslength = 4;
         const size_t idlenFieldslength = 4;
@@ -293,7 +304,6 @@ namespace myrpc{
         MuduoClient(const std::string &ip, const int &port)
         :_protocal(ProtocalFactory::create<LVProtocal>()),
         _baseloop(_loopthread.startLoop()),
-        _downlatch(1),
         _client(_baseloop, muduo::net::InetAddress(ip, port), "Muduoclient")
         {}
 
@@ -318,14 +328,25 @@ namespace myrpc{
 
         virtual void connect() override {
             try {
+                {
+                    std::lock_guard<std::mutex> lock(_connect_mutex);
+                    _connect_ready = false;
+                }
                 _client.setConnectionCallback(std::bind(&MuduoClient::onConnection, this, std::placeholders::_1));
                 _client.setMessageCallback(std::bind(&MuduoClient::onMessage, this, std::placeholders::_1,
                     std::placeholders::_2, std::placeholders::_3));
                 _client.connect();
-                _downlatch.wait();
+                std::unique_lock<std::mutex> lock(_connect_mutex);
+                if (!_connect_cv.wait_for(lock, std::chrono::milliseconds(2000), [this] { return _connect_ready; })) {
+                    client_logger->WARNING("连接建立超时 (2000ms), 取消本次连接尝试");
+                    lock.unlock();
+                    _client.disconnect();
+                }
             } catch (...) {
                 client_logger->ERROR("连接建立异常");
-                _downlatch.countDown();
+                std::lock_guard<std::mutex> lock(_connect_mutex);
+                _connect_ready = true;
+                _connect_cv.notify_all();
             }
         }
         virtual void shutdown() override {
@@ -382,7 +403,11 @@ namespace myrpc{
                     client_logger->INFO("连接已建立!");
                     _base_conn = ConnectionFactory::create<MuduoConnection>(_protocal, conn);
                     lock.unlock();
-                    _downlatch.countDown();
+                    {
+                        std::lock_guard<std::mutex> clock(_connect_mutex);
+                        _connect_ready = true;
+                    }
+                    _connect_cv.notify_all();
                     if (_cb_conn){
                         _cb_conn(_base_conn);
                     }
@@ -391,13 +416,22 @@ namespace myrpc{
                     client_logger->INFO("连接已关闭!");
                     _base_conn.reset();
                     lock.unlock();
+                    {
+                        std::lock_guard<std::mutex> clock(_connect_mutex);
+                        _connect_ready = true;
+                    }
+                    _connect_cv.notify_all();
                     if (_cb_close){
                         _cb_close(_base_conn);
                     }
                 }
             } catch (...) {
                 client_logger->ERROR("连接回调处理异常");
-                _downlatch.countDown();
+                {
+                    std::lock_guard<std::mutex> clock(_connect_mutex);
+                    _connect_ready = true;
+                }
+                _connect_cv.notify_all();
             }
         }
         void onMessage(const muduo::net::TcpConnectionPtr &conn, muduo::net::Buffer *buf, muduo::Timestamp){
@@ -441,10 +475,12 @@ namespace myrpc{
 
     private:
         std::mutex _conn_mutex;
+        std::mutex _connect_mutex;
+        std::condition_variable _connect_cv;
+        bool _connect_ready = false;
         const size_t maxDataSize = (1 << 16);
         BaseProtocol::ptr _protocal;
         BaseConnection::ptr _base_conn;
-        muduo::CountDownLatch _downlatch;
         muduo::net::EventLoopThread _loopthread;
         muduo::net::EventLoop *_baseloop;
         muduo::net::TcpClient _client;

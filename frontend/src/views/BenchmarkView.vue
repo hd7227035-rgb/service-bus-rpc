@@ -8,10 +8,16 @@ import EChartBox from '../components/EChartBox.vue'
 const COMPARE_STORAGE_KEY = 'service_bus_compare_results_v2'
 
 const methods = ref([])
+const consumers = ref([
+  { id: 'bench-runner', label: '高并发压测引擎' },
+  { id: 'gateway-console', label: '控制台调试端' },
+  { id: 'order-consumer', label: '订单业务消费端' }
+])
 const faultNodes = ref([])
 const feedbackRows = ref([])
 const historyRecords = ref([])
 
+const clientId = ref('bench-runner')
 const method = ref('add')
 const paramsText = ref('{\n  "a": 12,\n  "b": 30\n}')
 const callType = ref('sync')
@@ -21,17 +27,53 @@ const concurrency = ref(32)
 const totalRequests = ref(10000)
 const durationSeconds = ref(10)
 const useLogLatency = ref(false)
+const feedbackConsumerFilter = ref('all')
 
 const statusData = ref({ running: false, completed: 0, total: 0, progress: 0, timeline: [], report: null })
 const lastReport = ref(null)
 const comparing = ref(false)
 const compareStepLabel = ref('')
 const compareResults = ref([])
+const selectedCompareStrategy = ref('') // '' | 'round_robin' | 'random' | 'least_used' | 'adaptive' | '__latest__'
+
+const qpsChartRef = ref(null)
+const latChartRef = ref(null)
+const succChartRef = ref(null)
 
 let pollTimer = null
 let fbTimer = null
+let fbBusy = false
+let isUnmounted = false
 
 const selectedMeta = computed(() => methods.value.find(m => m.method === method.value))
+
+// 右侧详图数据源：支持四策略对比完成后自由切换任意策略查看其独立 4 张图表 + KPI
+const displayedReport = computed(() => {
+  if (statusData.value?.running) {
+    return lastReport.value
+  }
+  if (compareResults.value.length && selectedCompareStrategy.value && selectedCompareStrategy.value !== '__latest__') {
+    const found = compareResults.value.find(r => r.routing === selectedCompareStrategy.value)
+    if (found) return found
+  }
+  if (lastReport.value) return lastReport.value
+  if (compareResults.value.length) return compareResults.value[compareResults.value.length - 1]
+  return null
+})
+
+const hasDistinctLatestSingle = computed(() => {
+  if (!lastReport.value || !compareResults.value.length) return false
+  return !compareResults.value.some(
+    r => r.routing === lastReport.value.routing &&
+         r.total_requests === lastReport.value.total_requests &&
+         Math.abs((r.qps || 0) - (lastReport.value.qps || 0)) < 0.01
+  )
+})
+
+const filteredFeedbackRows = computed(() => {
+  if (feedbackConsumerFilter.value === 'all') return feedbackRows.value
+  return feedbackRows.value.filter(r => r.client_id === feedbackConsumerFilter.value)
+})
 
 watch(method, (val) => {
   if (val) paramsText.value = buildParamsFromSchema(val, methods.value)
@@ -42,7 +84,10 @@ function loadSavedCompare() {
     const raw = sessionStorage.getItem(COMPARE_STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) compareResults.value = parsed
+      if (Array.isArray(parsed) && parsed.length) {
+        compareResults.value = parsed
+        selectedCompareStrategy.value = parsed[parsed.length - 1].routing || ''
+      }
     }
   } catch {
     // 忽略损坏缓存
@@ -83,12 +128,13 @@ function applyPreset(kind) {
 
 async function loadMeta() {
   try {
-    const [m, f, h, fb, st] = await Promise.all([
+    const [m, f, h, fb, st, c] = await Promise.all([
       api.getMethods(),
       api.getFaultNodes(),
       api.getBenchmarkHistory(),
       api.getRoutingFeedback(),
-      api.getBenchmarkStatus()
+      api.getBenchmarkStatus(),
+      api.getConsumers().catch(() => ({ consumers: [] }))
     ])
     methods.value = m.methods || []
     if (methods.value.length) {
@@ -96,6 +142,9 @@ async function loadMeta() {
         method.value = methods.value[0].method
       }
       paramsText.value = buildParamsFromSchema(method.value, methods.value)
+    }
+    if (Array.isArray(c.consumers) && c.consumers.length) {
+      consumers.value = c.consumers
     }
     faultNodes.value = f.nodes || []
     historyRecords.value = h.records || []
@@ -108,15 +157,20 @@ async function loadMeta() {
 }
 
 async function refreshFeedback() {
+  if (fbBusy || comparing.value || statusData.value?.running || isUnmounted) return
+  fbBusy = true
   try {
     const fb = await api.getRoutingFeedback()
     feedbackRows.value = fb.feedback || []
   } catch {
     // 静默忽略轮询异常
+  } finally {
+    fbBusy = false
   }
 }
 
 onMounted(() => {
+  isUnmounted = false
   loadSavedCompare()
   loadMeta()
   fbTimer = setInterval(refreshFeedback, 1500)
@@ -124,13 +178,13 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  clearInterval(pollTimer)
+  isUnmounted = true
+  clearTimeout(pollTimer)
   clearInterval(fbTimer)
   window.removeEventListener('servicebus:refresh', loadMeta)
 })
 
 async function setNodeMode(port, targetMode) {
-  // 慢节点设定 +35ms 延迟，避免单连接下排队过久超时，同时仍比 0.3ms 正常节点慢 100 倍以上
   const payload = targetMode === 'slow'
     ? { delay_ms: 35, fail_rate: 0 }
     : targetMode === 'failing'
@@ -148,9 +202,10 @@ async function setNodeMode(port, targetMode) {
 
 async function handleResetRouting() {
   try {
-    await api.resetRouting()
+    const target = feedbackConsumerFilter.value === 'all' ? '' : feedbackConsumerFilter.value
+    await api.resetRouting(target)
     await refreshFeedback()
-    ElMessage.success('已清空客户端本地选路反馈与计数基线')
+    ElMessage.success(target ? `已清空 ${target} 的选路反馈窗口` : '已清空全部消费端的本地选路反馈与计数基线')
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -167,24 +222,29 @@ async function handleStopBenchmark() {
 
 function waitForFinish() {
   return new Promise((resolve, reject) => {
+    clearTimeout(pollTimer)
+    pollTimer = null
     const tick = async () => {
+      if (isUnmounted) {
+        resolve(null)
+        return
+      }
       try {
         const st = await api.getBenchmarkStatus()
         statusData.value = st
         if (st.report) lastReport.value = st.report
         if (!st.running) {
-          clearInterval(pollTimer)
           pollTimer = null
           resolve(st.report)
+          return
         }
+        pollTimer = setTimeout(tick, 250)
       } catch (e) {
-        clearInterval(pollTimer)
         pollTimer = null
         reject(e)
       }
     }
-    clearInterval(pollTimer)
-    pollTimer = setInterval(tick, 250)
+    pollTimer = setTimeout(tick, 150)
   })
 }
 
@@ -195,9 +255,11 @@ async function runSingleBenchmark() {
   } catch (e) {
     return ElMessage.error(`参数 JSON 格式错误: ${e.message}`)
   }
+  selectedCompareStrategy.value = '__latest__'
   try {
     await api.startBenchmark({
       experiment_name: `${mode.value === 'duration' ? '持续高压' : '总量压测'}-${routing.value}`,
+      clientId: clientId.value,
       method: method.value,
       params: args,
       callType: callType.value,
@@ -209,7 +271,10 @@ async function runSingleBenchmark() {
       resetBeforeRun: false
     })
     const report = await waitForFinish()
-    if (report) lastReport.value = report
+    if (report) {
+      lastReport.value = report
+      selectedCompareStrategy.value = '__latest__'
+    }
     const [h, fb] = await Promise.all([api.getBenchmarkHistory(), api.getRoutingFeedback()])
     historyRecords.value = h.records || []
     feedbackRows.value = fb.feedback || []
@@ -240,6 +305,7 @@ async function runCompareExperiment() {
       compareStepLabel.value = `正在测试 (${i + 1}/4): ${s.label}`
       await api.startBenchmark({
         experiment_name: `四策略对照-${s.key}`,
+        clientId: clientId.value,
         method: method.value,
         params: args,
         callType: callType.value,
@@ -255,13 +321,14 @@ async function runCompareExperiment() {
         lastReport.value = report
         collected.push({ ...report, label: s.label })
         compareResults.value = [...collected]
+        selectedCompareStrategy.value = s.key
         saveCompare()
       }
     }
     const [h, fb] = await Promise.all([api.getBenchmarkHistory(), api.getRoutingFeedback()])
     historyRecords.value = h.records || []
     feedbackRows.value = fb.feedback || []
-    ElMessage.success('四策略公平对照实验全部完成（每轮均已重置基线）！')
+    ElMessage.success('四策略公平对照实验全部完成，可在右侧面板点击策略按钮切换查看各自详细图表！')
   } catch (e) {
     ElMessage.error(`对照实验中断: ${e.message}`)
   } finally {
@@ -270,13 +337,97 @@ async function runCompareExperiment() {
   }
 }
 
-// 1. 实时 QPS & 延迟时序曲线（Google Console 极简白底风格）
+// 导出科研白底三联图高清 PNG
+async function exportComparePng() {
+  const urls = [
+    qpsChartRef.value?.getDataURL(),
+    latChartRef.value?.getDataURL(),
+    succChartRef.value?.getDataURL()
+  ].filter(Boolean)
+  if (urls.length < 3) {
+    return ElMessage.warning('请先等待三联图表渲染完成')
+  }
+  try {
+    const imgs = await Promise.all(
+      urls.map(src => new Promise((resolve, reject) => {
+        const img = new Image()
+        img.onload = () => resolve(img)
+        img.onerror = reject
+        img.src = src
+      }))
+    )
+    const padX = 28
+    const gap = 20
+    const headerH = 56
+    const w = imgs.reduce((s, im) => s + im.width, 0) + padX * 2 + gap * 2
+    const h = Math.max(...imgs.map(im => im.height)) + headerH + 36
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, w, h)
+
+    ctx.fillStyle = '#1a1c1e'
+    ctx.font = 'bold 26px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+    ctx.fillText(`ServiceBus RPC 四策略对照实验报表（方法: ${method.value} · 并发: ${concurrency.value}）`, padX, 38)
+
+    let x = padX
+    for (const im of imgs) {
+      ctx.drawImage(im, x, headerH)
+      x += im.width + gap
+    }
+
+    const link = document.createElement('a')
+    link.download = `servicebus_compare_${method.value}_${Date.now()}.png`
+    link.href = canvas.toDataURL('image/png')
+    link.click()
+    ElMessage.success('已导出高清科研白底三联图 (PNG)')
+  } catch (e) {
+    ElMessage.error(`导出图片失败: ${e.message}`)
+  }
+}
+
+// 导出对照实验数据 CSV
+function exportCompareCsv() {
+  if (!compareResults.value.length) return
+  const header = ['策略', 'RoutingKey', '方法', '并发', '总请求数', '成功数', '成功率(%)', 'QPS(req/s)', 'Min(ms)', 'Avg(ms)', 'P50(ms)', 'P90(ms)', 'P95(ms)', 'P99(ms)', 'Max(ms)']
+  const rows = compareResults.value.map(r => [
+    r.label || r.routing,
+    r.routing,
+    r.method,
+    r.concurrency,
+    r.total_requests,
+    r.succeeded,
+    Number(r.success_rate ?? 0).toFixed(2),
+    Number(r.qps ?? 0).toFixed(2),
+    Number(r.min_ms ?? 0).toFixed(2),
+    Number(r.avg_ms ?? 0).toFixed(2),
+    Number(r.p50_ms ?? 0).toFixed(2),
+    Number(r.p90_ms ?? 0).toFixed(2),
+    Number(r.p95_ms ?? 0).toFixed(2),
+    Number(r.p99_ms ?? 0).toFixed(2),
+    Number(r.max_ms ?? 0).toFixed(2)
+  ])
+  const csvContent = '\uFEFF' + [header, ...rows].map(line => line.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n')
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `servicebus_compare_${method.value}_${Date.now()}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
+  ElMessage.success('已导出实验对比数据 (CSV)')
+}
+
+// 1. 实时 QPS & 延迟时序曲线（随当前查看策略动态联动）
 const activeTimeline = computed(() => {
   if (statusData.value?.running && Array.isArray(statusData.value.timeline) && statusData.value.timeline.length) {
     return statusData.value.timeline
   }
-  if (Array.isArray(lastReport.value?.timeline) && lastReport.value.timeline.length) {
-    return lastReport.value.timeline
+  const rep = displayedReport.value
+  if (Array.isArray(rep?.timeline) && rep.timeline.length) {
+    return rep.timeline
   }
   return []
 })
@@ -287,8 +438,8 @@ const liveQpsOption = computed(() => {
   return {
     backgroundColor: '#ffffff',
     tooltip: { trigger: 'axis' },
-    legend: { top: 4, data: ['实时吞吐量 (QPS)'], textStyle: { color: '#444746', fontSize: 11 } },
-    grid: { left: 58, right: 20, top: 36, bottom: 32 },
+    legend: { top: 4, right: 12, data: ['实时吞吐量 (QPS)'], textStyle: { color: '#444746', fontSize: 12 } },
+    grid: { left: 58, right: 20, top: 48, bottom: 32 },
     xAxis: {
       type: 'category',
       name: '时间(s)',
@@ -326,8 +477,8 @@ const liveLatencyOption = computed(() => {
   return {
     backgroundColor: '#ffffff',
     tooltip: { trigger: 'axis' },
-    legend: { top: 4, data: ['瞬时平均延迟 (ms)'], textStyle: { color: '#444746', fontSize: 11 } },
-    grid: { left: 54, right: 20, top: 36, bottom: 32 },
+    legend: { top: 4, right: 12, data: ['瞬时平均延迟 (ms)'], textStyle: { color: '#444746', fontSize: 12 } },
+    grid: { left: 54, right: 20, top: 48, bottom: 32 },
     xAxis: {
       type: 'category',
       name: '时间(s)',
@@ -359,7 +510,6 @@ const liveLatencyOption = computed(() => {
   }
 })
 
-// 辅助：将毫秒值映射到以 0.1ms 为底的对数坐标，避免 ECharts 原生 log 柱图在 <1ms 时向下倒挂
 function toLogPlot(ms) {
   return Number((Math.log10(Math.max(0.1, Number(ms) || 0.1)) + 1).toFixed(4))
 }
@@ -384,9 +534,17 @@ function wrapStrategyLabel(item) {
   return item?.label || key
 }
 
-// 2. 单次压测：延迟分位柱状图
+function shortStrategyName(key) {
+  if (key === 'round_robin') return '轮询 (RR)'
+  if (key === 'random') return '随机 (Random)'
+  if (key === 'least_used') return '最少调用 (LU)'
+  if (key === 'adaptive') return '自适应 (Adaptive)'
+  return key
+}
+
+// 2. 当前查看策略：延迟分位柱状图
 const latencyChartOption = computed(() => {
-  const r = lastReport.value
+  const r = displayedReport.value
   if (!r) return null
   const rawVals = [r.min_ms, r.avg_ms, r.p50_ms, r.p90_ms, r.p95_ms, r.p99_ms, r.max_ms]
     .map(v => Number((v || 0).toFixed(2)))
@@ -402,7 +560,7 @@ const latencyChartOption = computed(() => {
       trigger: 'axis',
       formatter: (items) => `${items[0].name}: <b>${items[0].data.raw} ms</b>`
     },
-    grid: { left: 48, right: 16, top: 30, bottom: 28 },
+    grid: { left: 48, right: 16, top: 36, bottom: 28 },
     xAxis: {
       type: 'category',
       data: ['Min', 'Avg', 'P50', 'P90', 'P95', 'P99', 'Max'],
@@ -448,9 +606,9 @@ const latencyChartOption = computed(() => {
   }
 })
 
-// 3. 单次压测：节点流量分担横向条形图
+// 3. 当前查看策略：节点流量分担横向条形图
 const distChartOption = computed(() => {
-  const dist = lastReport.value?.distribution
+  const dist = displayedReport.value?.distribution
   if (!dist) return null
   const entries = Object.entries(dist)
     .map(([node, stat]) => ({
@@ -476,8 +634,8 @@ const distChartOption = computed(() => {
     grid: { left: 54, right: 92, top: 16, bottom: 26 },
     xAxis: {
       type: 'value',
-      splitNumber: 3,
-      axisLabel: { formatter: formatCompactTick, fontSize: 11, color: '#5a5f66' },
+      splitNumber: 2,
+      axisLabel: { hideOverlap: true, formatter: formatCompactTick, fontSize: 11, color: '#5a5f66' },
       splitLine: { lineStyle: { type: 'dashed', color: '#e8ecf2' } }
     },
     yAxis: {
@@ -504,14 +662,14 @@ const distChartOption = computed(() => {
   }
 })
 
-// 4. 科研白底三联图：四策略对照实验（Google Console 克制配色）
+// 4. 科研白底三联图
 const compareQpsOption = computed(() => {
   if (!compareResults.value.length) return null
   return {
     backgroundColor: '#ffffff',
     title: { text: '① 系统吞吐量对比 (QPS，越高越好)', left: 'center', top: 6, textStyle: { fontSize: 13, fontWeight: 600, color: '#1a1c1e' } },
     tooltip: { trigger: 'axis', formatter: (items) => `${items[0].name.replace('\n', ' ')}<br/>QPS: <b>${items[0].value} req/s</b>` },
-    grid: { left: 52, right: 16, top: 44, bottom: 52 },
+    grid: { left: 52, right: 16, top: 58, bottom: 52 },
     xAxis: {
       type: 'category',
       data: compareResults.value.map(wrapStrategyLabel),
@@ -572,8 +730,8 @@ const compareLatencyOption = computed(() => {
         return [title, ...items.map(it => `${it.marker}${it.seriesName}: <b>${it.data.raw} ms</b>`)].join('<br/>')
       }
     },
-    legend: { top: 28, data: ['Avg 延迟', 'P99 延迟'], textStyle: { fontSize: 11, color: '#444746' } },
-    grid: { left: 48, right: 16, top: 60, bottom: 52 },
+    legend: { top: 30, data: ['Avg 延迟', 'P99 延迟'], textStyle: { fontSize: 11, color: '#444746' } },
+    grid: { left: 50, right: 16, top: 76, bottom: 52 },
     xAxis: {
       type: 'category',
       data: compareResults.value.map(wrapStrategyLabel),
@@ -627,7 +785,7 @@ const compareSuccessOption = computed(() => {
     backgroundColor: '#ffffff',
     title: { text: '③ 调用成功率对比 (%，越高越好)', left: 'center', top: 6, textStyle: { fontSize: 13, fontWeight: 600, color: '#1a1c1e' } },
     tooltip: { trigger: 'axis', formatter: (items) => `${items[0].name.replace('\n', ' ')}<br/>成功率: <b>${items[0].value}%</b>` },
-    grid: { left: 46, right: 16, top: 44, bottom: 52 },
+    grid: { left: 46, right: 16, top: 58, bottom: 52 },
     xAxis: {
       type: 'category',
       data: compareResults.value.map(wrapStrategyLabel),
@@ -660,11 +818,11 @@ const compareSuccessOption = computed(() => {
 })
 
 function stateLabel(state) {
-  if (state === 'healthy') return { text: '● 健康 (Healthy)', pill: 'pill-ok' }
-  if (state === 'pending_probe') return { text: '▲ 待探测 (PendingProbe)', pill: 'pill-warn' }
-  if (state === 'cooling_down') return { text: '✕ 冷却隔离 (CoolingDown)', pill: 'pill-err' }
-  if (state === 'probing') return { text: '● 限量探测中 (Probing)', pill: 'pill-accent' }
-  return { text: state, pill: 'pill-idle' }
+  if (state === 'healthy') return { text: '● 健康 (Healthy)', shortText: '● 健康', pill: 'pill-ok' }
+  if (state === 'pending_probe') return { text: '▲ 待探测 (PendingProbe)', shortText: '▲ 待探测', pill: 'pill-warn' }
+  if (state === 'cooling_down') return { text: '✕ 冷却隔离 (CoolingDown)', shortText: '✕ 冷却隔离', pill: 'pill-err' }
+  if (state === 'probing') return { text: '● 限量探测中 (Probing)', shortText: '● 探测中', pill: 'pill-accent' }
+  return { text: state, shortText: state, pill: 'pill-idle' }
 }
 </script>
 
@@ -673,7 +831,7 @@ function stateLabel(state) {
     <header class="page-header">
       <div>
         <h1 class="page-title">高并发与自适应选路</h1>
-        <p class="page-subtitle">支持持续时间高压与总量吞吐双模式、200ms 实时采样曲线、五项调用反馈与科研白底四策略对照实验。</p>
+        <p class="page-subtitle">支持持续时间高压与总量吞吐双模式、四策略详图自由切换、EWMA 五项调用反馈及科研级图表导出。</p>
       </div>
       <div class="page-actions">
         <el-button @click="handleResetRouting">重置选路反馈基线</el-button>
@@ -718,7 +876,7 @@ function stateLabel(state) {
       </div>
     </section>
 
-    <!-- 2. 压测配置与单次结果 -->
+    <!-- 2. 压测配置与分策略详图展示 -->
     <div class="bench-main-grid">
       <section class="panel" aria-labelledby="bench-cfg-heading">
         <div class="panel-header">
@@ -738,11 +896,18 @@ function stateLabel(state) {
           </div>
 
           <el-form label-position="top" @submit.prevent>
-            <el-form-item label="目标服务方法（自动读取 Schema，支持新注册方法）">
-              <el-select v-model="method" style="width: 100%;" filterable>
-                <el-option v-for="m in methods" :key="m.method" :label="m.method" :value="m.method" />
-              </el-select>
-            </el-form-item>
+            <div class="form-two-col">
+              <el-form-item label="压测消费端实例">
+                <el-select v-model="clientId" style="width: 100%;">
+                  <el-option v-for="c in consumers" :key="c.id" :label="c.label" :value="c.id" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="目标服务方法">
+                <el-select v-model="method" style="width: 100%;" filterable>
+                  <el-option v-for="m in methods" :key="m.method" :label="m.method" :value="m.method" />
+                </el-select>
+              </el-form-item>
+            </div>
 
             <div v-if="selectedMeta?.parameters?.length" class="schema-row">
               <span class="schema-label">参数契约:</span>
@@ -815,13 +980,30 @@ function stateLabel(state) {
             <span v-if="statusData.running" class="status-pill pill-warn tabular">
               ▲ 进行中 · {{ statusData.completed }} 次
             </span>
-            <span v-else-if="lastReport" class="status-pill pill-ok tabular">
-              ● {{ lastReport.routing }} · {{ lastReport.total_requests }} 次
+            <span v-else-if="displayedReport" class="status-pill pill-ok tabular">
+              ● {{ shortStrategyName(displayedReport.routing) }} · {{ displayedReport.total_requests }} 次
             </span>
           </div>
         </div>
 
         <div class="panel-body">
+          <!-- 四策略对照详图切换栏（随时切回查看任意策略的 4 张图 + KPI） -->
+          <div v-if="compareResults.length && !statusData.running" class="strategy-switch-bar">
+            <span class="switch-label">切换查看策略详情：</span>
+            <el-radio-group v-model="selectedCompareStrategy" size="small">
+              <el-radio-button
+                v-for="item in compareResults"
+                :key="item.routing"
+                :value="item.routing"
+              >
+                {{ shortStrategyName(item.routing) }}
+              </el-radio-button>
+              <el-radio-button v-if="hasDistinctLatestSingle" value="__latest__">
+                最新单次
+              </el-radio-button>
+            </el-radio-group>
+          </div>
+
           <el-progress
             v-if="statusData.running"
             :percentage="Math.min(100, Math.round(statusData.progress || 0))"
@@ -832,28 +1014,28 @@ function stateLabel(state) {
           />
 
           <el-empty
-            v-if="!lastReport && !activeTimeline.length"
+            v-if="!displayedReport && !activeTimeline.length"
             description="选择左侧高压场景并启动压测，将实时生成吞吐曲线、P99 分位与流量分布图"
           />
 
-          <template v-if="lastReport">
+          <template v-if="displayedReport">
             <!-- 四格集成指标带 -->
-            <div class="bench-kpi-strip" aria-label="单次压测汇总指标">
+            <div class="bench-kpi-strip" aria-label="压测汇总指标">
               <div class="bench-kpi-cell">
                 <span class="kpi-label">吞吐量 (QPS)</span>
-                <span class="bench-kpi-val" style="color: var(--accent);">{{ lastReport.qps.toFixed(1) }}</span>
+                <span class="bench-kpi-val" style="color: var(--accent);">{{ displayedReport.qps.toFixed(1) }}</span>
               </div>
               <div class="bench-kpi-cell">
                 <span class="kpi-label">调用成功率</span>
-                <span class="bench-kpi-val" style="color: var(--status-ok);">{{ lastReport.success_rate.toFixed(2) }}%</span>
+                <span class="bench-kpi-val" style="color: var(--status-ok);">{{ displayedReport.success_rate.toFixed(2) }}%</span>
               </div>
               <div class="bench-kpi-cell">
                 <span class="kpi-label">平均延迟 (Avg)</span>
-                <span class="bench-kpi-val">{{ lastReport.avg_ms.toFixed(2) }} ms</span>
+                <span class="bench-kpi-val">{{ displayedReport.avg_ms.toFixed(2) }} ms</span>
               </div>
               <div class="bench-kpi-cell">
                 <span class="kpi-label">P99 尾部延迟</span>
-                <span class="bench-kpi-val" style="color: var(--status-err);">{{ lastReport.p99_ms.toFixed(2) }} ms</span>
+                <span class="bench-kpi-val" style="color: var(--status-err);">{{ displayedReport.p99_ms.toFixed(2) }} ms</span>
               </div>
             </div>
 
@@ -882,22 +1064,24 @@ function stateLabel(state) {
       <div class="panel-header">
         <div>
           <h2 id="compare-heading" class="panel-title">多选路策略公平对照实验报表（科研白底三联图）</h2>
-          <p class="panel-sub">彻底解耦吞吐量、尾部延迟与调用成功率，切页自动保留结果</p>
+          <p class="panel-sub">解耦吞吐量、尾部延迟与调用成功率，支持一键导出 2x 高清科研图表 PNG 与实验 CSV 数据</p>
         </div>
         <div class="page-actions">
-          <span class="status-pill pill-ok">● 每策略前已自动重置基线</span>
-          <el-button size="small" link type="danger" @click="compareResults = []; saveCompare()">清空本次对比</el-button>
+          <span class="status-pill pill-ok">● 每策略前已重置基线</span>
+          <el-button size="small" plain @click="exportComparePng">导出高清图 (PNG)</el-button>
+          <el-button size="small" plain @click="exportCompareCsv">导出数据 (CSV)</el-button>
+          <el-button size="small" link type="danger" @click="compareResults = []; selectedCompareStrategy = ''; saveCompare()">清空</el-button>
         </div>
       </div>
       <div class="compare-charts-grid">
         <div class="compare-chart-cell">
-          <EChartBox v-if="compareQpsOption" :option="compareQpsOption" height="270px" />
+          <EChartBox ref="qpsChartRef" v-if="compareQpsOption" :option="compareQpsOption" height="270px" />
         </div>
         <div class="compare-chart-cell">
-          <EChartBox v-if="compareLatencyOption" :option="compareLatencyOption" height="270px" />
+          <EChartBox ref="latChartRef" v-if="compareLatencyOption" :option="compareLatencyOption" height="270px" />
         </div>
         <div class="compare-chart-cell">
-          <EChartBox v-if="compareSuccessOption" :option="compareSuccessOption" height="270px" />
+          <EChartBox ref="succChartRef" v-if="compareSuccessOption" :option="compareSuccessOption" height="270px" />
         </div>
       </div>
     </section>
@@ -906,38 +1090,48 @@ function stateLabel(state) {
     <section class="panel" aria-labelledby="feedback-heading">
       <div class="panel-header">
         <div>
-          <h2 id="feedback-heading" class="panel-title">自适应选路核心：客户端「五项调用反馈」与限频探测状态机</h2>
-          <p class="panel-sub">实时采集各方法实例的 EWMA 平均延迟、近期失败率、连续失败次数与在途请求并发</p>
+          <h2 id="feedback-heading" class="panel-title">自适应选路核心：各消费端「EWMA 五项调用反馈」与限频探测状态机</h2>
+          <p class="panel-sub">实时采集各消费端对目标实例的 EWMA 平均延迟（α=0.3）、近期失败率、连续失败次数与在途请求并发</p>
         </div>
         <div class="page-actions">
-          <span class="sync-pill">每 1.5 秒实时同步</span>
+          <el-radio-group v-model="feedbackConsumerFilter" size="small">
+            <el-radio-button value="all">全部消费端</el-radio-button>
+            <el-radio-button value="bench-runner">压测引擎</el-radio-button>
+            <el-radio-button value="gateway-console">控制台调试</el-radio-button>
+            <el-radio-button value="order-consumer">订单消费端</el-radio-button>
+          </el-radio-group>
+          <span class="sync-pill">1.5s 同步</span>
           <el-button size="small" plain @click="handleResetRouting">清空反馈窗口</el-button>
         </div>
       </div>
       <el-table
-        :data="feedbackRows"
+        class="ewma-table"
+        :data="filteredFeedbackRows"
         size="small"
         max-height="280"
-        empty-text="发起 RPC 调用或压测后，此处实时显示各「方法 + 节点」的五项反馈指标"
+        empty-text="发起 RPC 调用或压测后，此处实时显示各消费端对目标「方法 + 节点」的五项反馈指标"
       >
-        <el-table-column prop="method" label="服务方法" min-width="120" class-name="mono" />
-        <el-table-column label="节点地址" width="145" class-name="mono tabular">
+        <el-table-column prop="client_label" label="消费端" min-width="76" show-overflow-tooltip />
+        <el-table-column prop="method" label="方法" min-width="56" class-name="mono" show-overflow-tooltip />
+        <el-table-column label="节点地址" width="106" class-name="mono tabular" show-overflow-tooltip>
           <template #default="{ row }">{{ row.host }}:{{ row.port }}</template>
         </el-table-column>
-        <el-table-column label="① 平均延迟" width="108" class-name="tabular">
+        <el-table-column label="① EWMA" width="80" class-name="tabular">
           <template #default="{ row }">{{ Number(row.avg_latency_ms).toFixed(2) }} ms</template>
         </el-table-column>
-        <el-table-column label="② 近期失败率" width="110" class-name="tabular">
+        <el-table-column label="② 失败率" width="74" class-name="tabular">
           <template #default="{ row }">{{ (Number(row.failure_rate) * 100).toFixed(1) }}%</template>
         </el-table-column>
-        <el-table-column prop="consecutive_failures" label="③ 连续失败" width="92" class-name="tabular" />
-        <el-table-column prop="inflight" label="④ 在途请求" width="92" class-name="tabular" />
-        <el-table-column label="⑤ 最新反馈" width="125" class-name="tabular">
+        <el-table-column prop="consecutive_failures" label="③ 连续失败" width="82" class-name="tabular" />
+        <el-table-column prop="inflight" label="④ 在途" width="66" class-name="tabular" />
+        <el-table-column label="⑤ 反馈" width="68" class-name="tabular">
           <template #default="{ row }">{{ formatAgeMs(row.last_feedback_age_ms) }}</template>
         </el-table-column>
-        <el-table-column label="探测恢复状态" min-width="180">
+        <el-table-column label="探测恢复状态" min-width="98">
           <template #default="{ row }">
-            <span class="status-pill" :class="stateLabel(row.state).pill">{{ stateLabel(row.state).text }}</span>
+            <span class="status-pill" :class="stateLabel(row.state).pill" :title="stateLabel(row.state).text">
+              {{ stateLabel(row.state).shortText }}
+            </span>
           </template>
         </el-table-column>
       </el-table>
@@ -954,10 +1148,10 @@ function stateLabel(state) {
         <el-table-column prop="experiment_name" label="实验名称" min-width="140" show-overflow-tooltip />
         <el-table-column prop="method" label="方法" width="105" class-name="mono" />
         <el-table-column prop="routing" label="策略" width="105" />
-        <el-table-column label="规模" width="120" class-name="tabular">
+        <el-table-column label="规模" width="125" class-name="tabular">
           <template #default="{ row }">{{ row.concurrency }}线程 × {{ row.total_requests }}</template>
         </el-table-column>
-        <el-table-column label="QPS" width="90" class-name="tabular">
+        <el-table-column label="QPS" width="92" class-name="tabular">
           <template #default="{ row }"><strong>{{ Number(row.qps).toFixed(1) }}</strong></template>
         </el-table-column>
         <el-table-column label="成功率" width="88" class-name="tabular">
@@ -965,7 +1159,7 @@ function stateLabel(state) {
             {{ Number(row.success_rate ?? (row.total_requests ? (row.succeeded * 100 / row.total_requests) : 0)).toFixed(2) }}%
           </template>
         </el-table-column>
-        <el-table-column label="Avg / P99 (ms)" width="135" class-name="tabular">
+        <el-table-column label="Avg / P99 (ms)" width="138" class-name="tabular">
           <template #default="{ row }">{{ Number(row.avg_ms).toFixed(2) }} / {{ Number(row.p99_ms).toFixed(2) }}</template>
         </el-table-column>
       </el-table>
@@ -1004,7 +1198,7 @@ function stateLabel(state) {
   align-items: center;
   gap: 0.5rem;
   margin-block-end: 0.625rem;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
 
 .fault-btn-group {
@@ -1024,7 +1218,26 @@ function stateLabel(state) {
 }
 
 .bench-result-panel {
-  min-block-size: 34.5rem;
+  min-block-size: 36rem;
+}
+
+.strategy-switch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.5625rem 0.75rem;
+  margin-block-end: 0.875rem;
+  border: 1px solid #c2d7fa;
+  background: #f4f8ff;
+  border-radius: var(--radius-md);
+}
+
+.switch-label {
+  font-size: 0.84375rem;
+  font-weight: 600;
+  color: var(--accent-ink);
 }
 
 .preset-block {
@@ -1032,7 +1245,7 @@ function stateLabel(state) {
 }
 
 .preset-label {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-muted);
   margin-block-end: 0.375rem;
 }
@@ -1056,12 +1269,12 @@ function stateLabel(state) {
 }
 
 .schema-label {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-muted);
 }
 
 .schema-pill {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-secondary);
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
@@ -1112,7 +1325,7 @@ function stateLabel(state) {
 }
 
 .bench-kpi-val {
-  font-size: 1.25rem;
+  font-size: 1.3125rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -1128,7 +1341,7 @@ function stateLabel(state) {
 }
 
 .subchart-title {
-  font-size: 0.78125rem;
+  font-size: 0.84375rem;
   font-weight: 600;
   color: var(--text-secondary);
   margin-block-end: 0.25rem;
@@ -1154,6 +1367,26 @@ function stateLabel(state) {
 
 .compare-chart-cell + .compare-chart-cell {
   border-inline-start: 1px solid var(--border-hairline);
+}
+
+.ewma-table :deep(.el-table__cell > .cell) {
+  padding-inline: 0.25rem;
+  font-size: 0.8125rem;
+}
+
+.ewma-table :deep(th.el-table__cell > .cell) {
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.ewma-table :deep(.mono.el-table__cell > .cell) {
+  font-size: 0.75rem;
+}
+
+.ewma-table :deep(.status-pill) {
+  font-size: 0.75rem;
+  padding: 0.125rem 0.4375rem;
+  white-space: nowrap;
 }
 
 @media (max-width: 1120px) {

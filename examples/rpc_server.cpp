@@ -19,11 +19,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    auto collector = std::make_shared<myrpc::metrics::Collector>();
     auto fault = std::make_shared<myrpc::demo::FaultInjector>(port);
+    fault->setCollector(collector);
     if (distributed) fault->startControlHttp();
 
     myrpc::server::RpcServer server({"127.0.0.1", port}, distributed,
-                                   {"127.0.0.1", registry_port});
+                                   {"127.0.0.1", registry_port}, collector);
     auto wrap_cb = [fault](auto fn) {
         return [fault, fn](const Json::Value& p, Json::Value& r) {
             if (!fault->beforeExecute()) {

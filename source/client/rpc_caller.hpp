@@ -120,11 +120,11 @@ namespace myrpc{
         private:
             // 异步调用的回调处理函数
             void callBack1(std::shared_ptr<std::promise<Json::Value>> rsp_prom, const BaseMessage::ptr &msg){
-                client_logger->DEBUG("开始处理异步 RPC 响应 -> ID: %s", msg->getMsgId().c_str());
+                client_logger->DEBUG("开始处理异步 RPC 响应 -> ID: %s", msg ? msg->getMsgId().c_str() : "timeout");
                 auto rsp_msg = std::dynamic_pointer_cast<RpcResponse>(msg);
                 if (rsp_msg.get() == nullptr){
-                    client_logger->ERROR("RPC 响应类型转换失败!");
-                    rsp_prom->set_exception(std::make_exception_ptr(std::runtime_error("RPC 响应类型错误")));
+                    client_logger->ERROR("RPC 响应类型转换失败或超时!");
+                    rsp_prom->set_exception(std::make_exception_ptr(std::runtime_error("RPC 响应超时或类型错误")));
                     return;
                 }
                 if (rsp_msg->getRCode() != RCode::RCODE_OK){
@@ -137,10 +137,10 @@ namespace myrpc{
             } 
             // 回调调用的回调处理函数
             void callBack2(const JsonRspCallBack &user_cb, const BaseMessage::ptr &msg){
-                client_logger->DEBUG("开始处理回调 RPC 响应 -> ID: %s", msg->getMsgId().c_str());
+                client_logger->DEBUG("开始处理回调 RPC 响应 -> ID: %s", msg ? msg->getMsgId().c_str() : "timeout");
                 auto rsp_msg = std::dynamic_pointer_cast<RpcResponse>(msg);
                 if (rsp_msg.get() == nullptr){
-                    client_logger->ERROR("RPC 响应类型转换失败!");
+                    client_logger->ERROR("RPC 响应类型转换失败或超时!");
                     user_cb(Json::Value());
                     return;
                 }
