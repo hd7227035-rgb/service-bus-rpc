@@ -229,7 +229,7 @@ function refreshCurrentView() {
 }
 
 .brand-title {
-  font-size: 0.9375rem;
+  font-size: 1rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.25;
@@ -237,7 +237,7 @@ function refreshCurrentView() {
 }
 
 .brand-sub {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-muted);
   line-height: 1.25;
 }
@@ -249,7 +249,7 @@ function refreshCurrentView() {
 }
 
 .nav-section-label {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--text-muted);
   padding: 0.75rem 0.75rem 0.375rem;
@@ -267,14 +267,14 @@ function refreshCurrentView() {
 .nav-btn {
   position: relative;
   inline-size: 100%;
-  min-block-size: 2.375rem;
+  min-block-size: 2.5rem;
   padding: 0.4375rem 0.75rem;
   border: none;
   border-radius: var(--radius-nav);
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 0.84375rem;
+  font-size: 0.90625rem;
   display: flex;
   align-items: center;
   gap: 0.625rem;
@@ -320,7 +320,7 @@ function refreshCurrentView() {
   margin-block-start: auto;
   padding: 0.875rem 0.625rem 0.25rem;
   border-block-start: 1px solid var(--border-hairline);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-secondary);
   display: flex;
   flex-direction: column;
@@ -329,13 +329,13 @@ function refreshCurrentView() {
 
 .rail-endpoint {
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 
 /* 紧凑单行顶部通栏 */
 .topbar {
   grid-area: topbar;
-  min-block-size: 3.25rem;
+  min-block-size: 3.375rem;
   padding: 0.5rem 1.75rem;
   background: var(--bg-surface);
   border-block-end: 1px solid var(--border-hairline);
@@ -351,7 +351,7 @@ function refreshCurrentView() {
   align-items: center;
   gap: 0.5rem;
   min-inline-size: 0;
-  font-size: 0.84375rem;
+  font-size: 0.90625rem;
 }
 
 .crumb-root {
@@ -381,7 +381,7 @@ function refreshCurrentView() {
   background: var(--bg-subtle);
   color: var(--text-secondary);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -401,7 +401,7 @@ function refreshCurrentView() {
   background: var(--bg-surface);
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
   color: var(--text-primary);
-  inline-size: min(21rem, calc(100dvw - 2rem));
+  inline-size: min(22rem, calc(100dvw - 2rem));
   inset: auto;
   inset-block-start: 3.35rem;
   inset-inline-start: 17rem;
@@ -416,14 +416,14 @@ function refreshCurrentView() {
 
 .popover-title {
   font-weight: 600;
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   margin-block-end: 0.5rem;
 }
 
 .popover-grid {
   display: grid;
   gap: 0.375rem;
-  font-size: 0.78125rem;
+  font-size: 0.84375rem;
   color: var(--text-secondary);
 }
 
@@ -439,7 +439,7 @@ function refreshCurrentView() {
 }
 
 .endpoint-hint {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-muted);
 }
 
@@ -448,14 +448,14 @@ function refreshCurrentView() {
   align-items: center;
   justify-content: center;
   gap: 0.375rem;
-  min-block-size: 2rem;
+  min-block-size: 2.125rem;
   padding: 0.3125rem 0.75rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface);
   color: var(--text-primary);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease;

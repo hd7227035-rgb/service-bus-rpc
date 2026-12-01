@@ -43,11 +43,11 @@ int main(int argc, char** argv) {
     myrpc::dashboard::BenchmarkRunner bench(port, store);
     myrpc::dashboard::NodeManager nodes(port, SERVICE_BUS_BUILD_DIR);
 
-    myrpc::dashboard::RpcInvoker invoker = [&bench](
-            const std::string& method, const Json::Value& params,
-            const std::string& type, myrpc::Address& selected,
-            myrpc::client::RoutingStrategy strategy) {
-        auto rpc_client = bench.client();
+    myrpc::dashboard::MultiRpcInvoker multi_invoker = [&bench](
+            const std::string& client_id, const std::string& method,
+            const Json::Value& params, const std::string& type,
+            myrpc::Address& selected, myrpc::client::RoutingStrategy strategy) {
+        auto rpc_client = bench.client(client_id);
         myrpc::dashboard::RpcResult result;
         try {
             if (type == "sync") {
@@ -57,13 +57,21 @@ int main(int argc, char** argv) {
                 myrpc::client::RpcCaller::JsonRspFuture future;
                 if (!rpc_client->call(method, params, future, selected, strategy))
                     result.error = "原有 RpcClient Future 调用发送失败";
-                else { result.value = future.get(); result.status = 200; }
+                else if (future.wait_for(std::chrono::milliseconds(5000)) != std::future_status::ready) {
+                    result.status = 504;
+                    result.error = "RPC Future 调用超时 (5000ms)";
+                } else { result.value = future.get(); result.status = 200; }
             } else {
                 auto done = std::make_shared<std::promise<Json::Value>>();
                 auto future = done->get_future();
                 if (!rpc_client->call(method, params,
-                        [done](const Json::Value& value) { done->set_value(value); }, selected, strategy)) {
+                        [done](const Json::Value& value) {
+                            try { done->set_value(value); } catch (...) {}
+                        }, selected, strategy)) {
                     result.error = "原有 RpcClient 回调调用发送失败";
+                } else if (future.wait_for(std::chrono::milliseconds(5000)) != std::future_status::ready) {
+                    result.status = 504;
+                    result.error = "RPC 回调调用超时 (5000ms)";
                 } else {
                     result.value = future.get();
                     if (result.value.isNull() || result.value.empty())
@@ -80,7 +88,7 @@ int main(int argc, char** argv) {
             myrpc::dashboard::serve(
                 port + 1, store, [&server] { return server.liveSnapshot(); },
                 SERVICE_BUS_FRONTEND_DIST, [&server] { return server.healthSnapshot(); },
-                invoker, &bench, &nodes);
+                {}, &bench, &nodes, multi_invoker);
         } catch (const std::exception& e) {
             std::cerr << "HTTP 启动失败: " << e.what() << '\n';
             std::exit(1);

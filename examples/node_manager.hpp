@@ -251,6 +251,10 @@ private:
         item["delay_ms"] = 0;
         item["fail_rate"] = 0;
         item["fault_controllable"] = false;
+        item["qps_60s"] = 0.0;
+        item["avg_ms"] = 0.0;
+        item["p99_ms"] = 0.0;
+        item["total_calls"] = Json::UInt64(0);
         if (!online) return;
         std::string text;
         if (topic_http::request(port + 11000, "/fault", "", text)) {
@@ -263,6 +267,13 @@ private:
                 item["delay_ms"] = info.get("delay_ms", 0).asInt();
                 item["fail_rate"] = info.get("fail_rate", 0).asInt();
                 item["fault_controllable"] = true;
+                if (info.isMember("metrics") && info["metrics"].isObject()) {
+                    const auto& m = info["metrics"];
+                    item["qps_60s"] = m.get("qps_60s", 0.0).asDouble();
+                    item["avg_ms"] = m.get("avg_ms", 0.0).asDouble();
+                    item["p99_ms"] = m.get("p99_ms", 0.0).asDouble();
+                    item["total_calls"] = m.get("total_calls", Json::UInt64(0));
+                }
             }
         }
     }

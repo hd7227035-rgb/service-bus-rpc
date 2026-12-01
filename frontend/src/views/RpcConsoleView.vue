@@ -5,9 +5,15 @@ import { buildParamsFromSchema } from '../utils/params'
 import EChartBox from '../components/EChartBox.vue'
 
 const methods = ref([])
+const consumers = ref([
+  { id: 'gateway-console', label: '控制台调试端', total_calls: 0 },
+  { id: 'order-consumer', label: '订单业务消费端', total_calls: 0 },
+  { id: 'bench-runner', label: '高并发压测引擎', total_calls: 0 }
+])
 const records = ref([])
 const historySource = ref('not_configured')
 
+const clientId = ref('gateway-console')
 const method = ref('')
 const callType = ref('sync')
 const routing = ref('adaptive')
@@ -18,6 +24,10 @@ const output = ref(null)
 const error = ref('')
 
 const selectedMeta = computed(() => methods.value.find(m => m.method === method.value))
+const activeConsumerLabel = computed(() => {
+  const id = output.value?.clientId || clientId.value
+  return consumers.value.find(c => c.id === id)?.label || id
+})
 
 function fillPreset(name) {
   paramsText.value = buildParamsFromSchema(name, methods.value)
@@ -29,10 +39,17 @@ watch(method, (val) => {
 
 async function refresh() {
   try {
-    const [m, h] = await Promise.all([api.getMethods(), api.getRpcHistory()])
+    const [m, h, c] = await Promise.all([
+      api.getMethods(),
+      api.getRpcHistory(),
+      api.getConsumers().catch(() => ({ consumers: [] }))
+    ])
     methods.value = m.methods || []
     records.value = h.records || []
     historySource.value = h.source || 'not_configured'
+    if (Array.isArray(c.consumers) && c.consumers.length) {
+      consumers.value = c.consumers
+    }
     if (!method.value && methods.value.length > 0) {
       const preferred = methods.value.find(x => x.method === 'calc_order_price') || methods.value[0]
       method.value = preferred.method
@@ -72,6 +89,7 @@ async function invoke() {
   busy.value = true
   try {
     output.value = await api.callRpc({
+      clientId: clientId.value,
       method: method.value,
       params: args,
       callType: callType.value,
@@ -98,13 +116,13 @@ const distributionOption = computed(() => {
     xAxis: {
       type: 'value',
       splitNumber: 3,
-      axisLabel: { color: '#5a5f66', fontSize: 11 },
+      axisLabel: { color: '#5a5f66', fontSize: 12 },
       splitLine: { lineStyle: { type: 'dashed', color: '#e8ecf2' } }
     },
     yAxis: {
       type: 'category',
       data: entries.map(([k]) => `:${k.split(':').pop()}`),
-      axisLabel: { color: '#1a1c1e', fontSize: 11 },
+      axisLabel: { color: '#1a1c1e', fontSize: 12 },
       axisLine: { lineStyle: { color: '#c2cad6' } }
     },
     series: [
@@ -117,7 +135,7 @@ const distributionOption = computed(() => {
           position: 'right',
           formatter: (p) => `${p.value} 次 (${((p.value / total) * 100).toFixed(0)}%)`,
           color: '#444746',
-          fontSize: 11
+          fontSize: 12
         },
         data: entries.map(([, v]) => v)
       }
@@ -131,7 +149,7 @@ const distributionOption = computed(() => {
     <header class="page-header">
       <div>
         <h1 class="page-title">RPC 调用调试台</h1>
-        <p class="page-subtitle">自动读取注册中心方法 Schema，支持同步 / Future / 回调三种调用范式及四种负载均衡选路策略。</p>
+        <p class="page-subtitle">支持多消费者实例独立选路调用、自动读取方法 Schema、Sync / Future / Callback 三范式与负载均衡分布观察。</p>
       </div>
       <div class="page-actions">
         <el-button @click="refresh">刷新服务列表</el-button>
@@ -146,7 +164,7 @@ const distributionOption = computed(() => {
         <div class="panel-header">
           <div>
             <h2 id="rpc-req-heading" class="panel-title">构造 RPC 请求</h2>
-            <p class="panel-sub">零硬编码动态服务发现与参数模板生成</p>
+            <p class="panel-sub">多消费者独立连接池 · 零硬编码动态服务发现</p>
           </div>
           <el-button v-if="method" size="small" link type="primary" @click="fillPreset(method)">
             按 Schema 生成参数
@@ -155,6 +173,17 @@ const distributionOption = computed(() => {
 
         <div class="panel-body">
           <el-form label-position="top" @submit.prevent="invoke">
+            <el-form-item label="发起调用的消费端（多对多独立客户端实例）">
+              <el-select v-model="clientId" style="width: 100%;">
+                <el-option
+                  v-for="c in consumers"
+                  :key="c.id"
+                  :label="`${c.label} (${c.id}) · 累计 ${c.total_calls || 0} 次`"
+                  :value="c.id"
+                />
+              </el-select>
+            </el-form-item>
+
             <el-form-item label="在线服务方法（动态发现）">
               <el-select v-model="method" placeholder="请选择服务方法" style="width: 100%;" filterable>
                 <el-option v-for="m in methods" :key="m.method" :label="m.method" :value="m.method" />
@@ -193,7 +222,7 @@ const distributionOption = computed(() => {
             </el-form-item>
 
             <el-form-item label="请求参数 (JSON)">
-              <el-input v-model="paramsText" type="textarea" :rows="6" class="mono" spellcheck="false" />
+              <el-input v-model="paramsText" type="textarea" :rows="5" class="mono" spellcheck="false" />
             </el-form-item>
 
             <el-button
@@ -214,7 +243,7 @@ const distributionOption = computed(() => {
         <div class="panel-header">
           <div>
             <h2 id="rpc-res-heading" class="panel-title">调用响应结果</h2>
-            <p class="panel-sub">展示响应节点、端到端耗时及流量分发详情</p>
+            <p class="panel-sub">展示发起端、响应节点、端到端耗时及流量分发详情</p>
           </div>
           <span v-if="output" class="status-pill" :class="output.ok ? 'pill-ok' : 'pill-err'">
             {{ output.ok ? '● 调用成功' : '✕ 调用失败' }}
@@ -222,11 +251,15 @@ const distributionOption = computed(() => {
         </div>
 
         <div class="panel-body">
-          <el-empty v-if="!output" description="选择方法并点击「发起 RPC 远程调用」查看真实返回结果" />
+          <el-empty v-if="!output" description="选择消费端与方法并点击「发起 RPC 远程调用」查看真实返回结果" />
 
           <template v-else>
-            <!-- 三格摘要指标带 -->
+            <!-- 四格摘要指标带 -->
             <div class="res-strip" aria-label="调用响应摘要">
+              <div class="res-cell">
+                <span class="res-label">发起消费端</span>
+                <span class="res-value" :title="activeConsumerLabel">{{ activeConsumerLabel }}</span>
+              </div>
               <div class="res-cell">
                 <span class="res-label">{{ output.calls ? '总调用次数' : '响应节点' }}</span>
                 <span class="res-value mono tabular">
@@ -265,14 +298,14 @@ const distributionOption = computed(() => {
                     </span>
                   </template>
                 </el-table-column>
-                <el-table-column label="耗时 (ms)" width="96" class-name="tabular">
+                <el-table-column label="耗时 (ms)" width="100" class-name="tabular">
                   <template #default="{ row }">{{ Number(row.duration_ms).toFixed(2) }}</template>
                 </el-table-column>
               </el-table>
             </div>
 
             <div class="sub-block-title">JSON 报文详情</div>
-            <pre class="json-pre mono">{{ JSON.stringify(output.calls ? { ok: output.ok, succeeded: output.succeeded, distribution: output.distribution } : output, null, 2) }}</pre>
+            <pre class="json-pre mono">{{ JSON.stringify(output.calls ? { ok: output.ok, clientId: output.clientId, succeeded: output.succeeded, distribution: output.distribution } : output, null, 2) }}</pre>
           </template>
         </div>
       </section>
@@ -285,13 +318,13 @@ const distributionOption = computed(() => {
         <span class="sync-pill">{{ historySource === 'not_configured' ? '内存模式（不持久）' : 'MySQL rpc_call_records 表' }}</span>
       </div>
       <el-table :data="records" size="small" max-height="280" empty-text="暂无网页调用历史">
-        <el-table-column prop="created_at" label="调用时间" width="180" class-name="mono tabular" />
+        <el-table-column prop="created_at" label="调用时间" width="182" class-name="mono tabular" />
         <el-table-column prop="method" label="方法" width="160" class-name="mono" />
         <el-table-column prop="callType" label="方式" width="88" />
         <el-table-column label="响应节点" width="150" class-name="mono tabular">
           <template #default="{ row }">{{ row.host ? `${row.host}:${row.port}` : '未选定' }}</template>
         </el-table-column>
-        <el-table-column label="耗时 (ms)" width="96" class-name="tabular">
+        <el-table-column label="耗时 (ms)" width="100" class-name="tabular">
           <template #default="{ row }">{{ Number(row.duration_ms).toFixed(2) }}</template>
         </el-table-column>
         <el-table-column label="结果状态" min-width="130">
@@ -315,7 +348,7 @@ const distributionOption = computed(() => {
 }
 
 .result-panel {
-  min-block-size: 29rem;
+  min-block-size: 31rem;
 }
 
 .schema-box {
@@ -323,7 +356,7 @@ const distributionOption = computed(() => {
 }
 
 .schema-label {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-muted);
   margin-block-end: 0.375rem;
 }
@@ -335,7 +368,7 @@ const distributionOption = computed(() => {
 }
 
 .schema-pill {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-secondary);
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
@@ -351,7 +384,7 @@ const distributionOption = computed(() => {
 
 .res-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
@@ -360,7 +393,7 @@ const distributionOption = computed(() => {
 }
 
 .res-cell {
-  padding: 0.625rem 0.875rem;
+  padding: 0.625rem 0.75rem;
   display: flex;
   flex-direction: column;
   gap: 0.125rem;
@@ -372,12 +405,12 @@ const distributionOption = computed(() => {
 }
 
 .res-label {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-muted);
 }
 
 .res-value {
-  font-size: 0.875rem;
+  font-size: 0.90625rem;
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
@@ -397,7 +430,7 @@ const distributionOption = computed(() => {
 }
 
 .sub-block-title {
-  font-size: 0.78125rem;
+  font-size: 0.84375rem;
   font-weight: 600;
   color: var(--text-secondary);
   margin-block-end: 0.375rem;
@@ -409,7 +442,7 @@ const distributionOption = computed(() => {
   border: 1px solid var(--border-hairline);
   padding: 0.75rem 0.875rem;
   border-radius: var(--radius-md);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
   max-block-size: 13.5rem;
   overflow: auto;
@@ -422,14 +455,21 @@ const distributionOption = computed(() => {
   }
 }
 
-@media (max-width: 600px) {
-  .form-two-col,
+@media (max-width: 720px) {
   .res-strip {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .res-cell + .res-cell {
+  .res-cell:nth-child(3) {
     border-inline-start: none;
+  }
+  .res-cell:nth-child(n + 3) {
     border-block-start: 1px solid var(--border-hairline);
+  }
+}
+
+@media (max-width: 540px) {
+  .form-two-col {
+    grid-template-columns: 1fr;
   }
 }
 </style>

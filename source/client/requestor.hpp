@@ -1,7 +1,10 @@
 #pragma once
 #include "../common/message.hpp"
 #include "../common/net.hpp"
+#include <chrono>
 #include <future>
+#include <stdexcept>
+#include <vector>
 
 namespace myrpc{
     namespace client{
@@ -19,6 +22,7 @@ namespace myrpc{
                 RType _rtype;                              // 响应消息的处理类型
                 std::promise<BaseMessage::ptr> _rsp_msg;   // 响应消息基类指针 对响应消息进行封装
                 ReqCallBack _req_cb;                       // 请求对应的回调处理
+                std::chrono::steady_clock::time_point _created_at = std::chrono::steady_clock::now();
             };
 
             // 收到响应消息后的回调处理
@@ -65,17 +69,27 @@ namespace myrpc{
                 return true;
             }
             bool send(const BaseConnection::ptr &conn, const BaseMessage::ptr &req_msg, AsyncFuture &async_future){
+                if (!conn || !conn->connected()) {
+                    client_logger->ERROR("发送异步请求失败: 连接未建立或已断开!");
+                    return false;
+                }
+                pruneExpired(10000);
                 auto rdp = newReqDescribe(req_msg, RType::REQ_ASYNC);
                 if (rdp.get() == nullptr){
                     client_logger->ERROR("构造请求描述对象失败!");
                     return false;
                 }
+                async_future = rdp->_rsp_msg.get_future(); // 先获取关联的future再发送，避免竞态
                 conn->send(req_msg);
-                async_future = rdp->_rsp_msg.get_future(); // 获取关联的future对象
                 return true;
             }
             // 发送请求 回调处理响应消息对象
             bool send(const BaseConnection::ptr &conn, const BaseMessage::ptr &req_msg, const ReqCallBack &cb){
+                if (!conn || !conn->connected()) {
+                    client_logger->ERROR("发送回调请求失败: 连接未建立或已断开!");
+                    return false;
+                }
+                pruneExpired(10000);
                 auto rdp = newReqDescribe(req_msg, RType::REQ_CALLBACK, cb);
                 if (rdp.get() == nullptr){
                     client_logger->ERROR("构造请求描述对象失败!");
@@ -83,6 +97,36 @@ namespace myrpc{
                 }
                 conn->send(req_msg);
                 return true;
+            }
+
+            // 清理超时的未决异步/回调请求，触发失败回调并释放资源
+            size_t pruneExpired(int max_age_ms = 10000) {
+                std::vector<ReqDescirbe::ptr> expired;
+                auto now = std::chrono::steady_clock::now();
+                {
+                    std::unique_lock<std::mutex> lock(_mutex);
+                    if (_reqs_desc.empty()) return 0;
+                    for (auto it = _reqs_desc.begin(); it != _reqs_desc.end(); ) {
+                        auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now - it->second->_created_at).count();
+                        if (age >= max_age_ms) {
+                            expired.push_back(it->second);
+                            it = _reqs_desc.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                }
+                for (const auto &rdp : expired) {
+                    try {
+                        if (rdp->_rtype == RType::REQ_ASYNC) {
+                            rdp->_rsp_msg.set_exception(std::make_exception_ptr(std::runtime_error("请求超时")));
+                        } else if (rdp->_rtype == RType::REQ_CALLBACK && rdp->_req_cb) {
+                            rdp->_req_cb(nullptr);
+                        }
+                    } catch (...) {}
+                }
+                return expired.size();
             }
 
         private:
@@ -93,6 +137,7 @@ namespace myrpc{
                 rdp->_req_msg = req_msg;
                 rdp->_rtype = rtype;
                 rdp->_req_cb = cb;
+                rdp->_created_at = std::chrono::steady_clock::now();
                 _reqs_desc.insert(std::make_pair(req_msg->getMsgId(), rdp));
                 return rdp;
             }

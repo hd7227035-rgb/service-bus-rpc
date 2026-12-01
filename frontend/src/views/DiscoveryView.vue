@@ -192,10 +192,15 @@ function ttlRemainingText(row) {
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="承载方法数" width="110" class-name="tabular">
+        <el-table-column label="承载方法数" width="108" class-name="tabular">
           <template #default="{ row }">{{ row.online ? `${row.method_count} 个` : '-' }}</template>
         </el-table-column>
-        <el-table-column label="PID" width="90" class-name="mono tabular">
+        <el-table-column label="60s QPS / 均耗" width="148" class-name="tabular">
+          <template #default="{ row }">
+            {{ row.online ? `${(row.qps_60s || 0).toFixed(1)} / ${(row.avg_ms || 0).toFixed(2)}ms` : '-' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="PID" width="84" class-name="mono tabular">
           <template #default="{ row }">{{ row.pid || '-' }}</template>
         </el-table-column>
         <el-table-column label="动态操作" width="130">
@@ -370,9 +375,9 @@ function ttlRemainingText(row) {
 }
 
 .ttl-text {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-secondary);
-  min-inline-size: 3.75rem;
+  min-inline-size: 4rem;
 }
 
 .discovery-bottom-grid {
@@ -392,7 +397,7 @@ function ttlRemainingText(row) {
   justify-content: space-between;
   gap: 0.5rem;
   flex-wrap: wrap;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
 
 @media (max-width: 1080px) {

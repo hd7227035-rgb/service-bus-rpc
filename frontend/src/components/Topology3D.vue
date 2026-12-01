@@ -5,13 +5,18 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 
 const props = defineProps({
   nodes: { type: Array, default: () => [] },
+  consumers: { type: Array, default: () => [] },
   topicServer: { type: Object, default: () => ({ online: false, topic_count: 0 }) },
   topicClients: { type: Array, default: () => [] },
-  showStandby: { type: Boolean, default: true }
+  showStandby: { type: Boolean, default: true },
+  layerFilter: { type: String, default: 'all' },
+  selectedId: { type: String, default: null }
 })
 
+const emit = defineEmits(['select-node'])
+
 const mountEl = ref(null)
-const autoRotate = ref(true)
+const autoRotate = ref(false)
 
 let renderer = null
 let scene = null
@@ -21,69 +26,79 @@ let graphGroup = null
 let animId = null
 let resizeObserver = null
 let particles = []
+let clickableMeshes = []
+let pointerDownPos = null
+const raycaster = new THREE.Raycaster()
+const pointerNdc = new THREE.Vector2()
 
-function makeLabelSprite(title, subtitle, accentColor, dimmed = false) {
+function makeLabelSprite(title, subtitle, accentColor, dimmed = false, selected = false) {
   const canvas = document.createElement('canvas')
   const dpr = 2
-  const w = 260
+  const w = 264
   const h = 76
   canvas.width = w * dpr
   canvas.height = h * dpr
   const ctx = canvas.getContext('2d')
   ctx.scale(dpr, dpr)
 
-  // 圆角卡片背景（Google Console 极简白底高对比度）
   const r = 10
-  ctx.fillStyle = dimmed ? 'rgba(245, 247, 251, 0.88)' : 'rgba(255, 255, 255, 0.97)'
-  ctx.strokeStyle = accentColor
-  ctx.lineWidth = dimmed ? 1.5 : 2.2
+  ctx.fillStyle = dimmed ? 'rgba(245, 247, 251, 0.72)' : 'rgba(255, 255, 255, 0.97)'
+  ctx.strokeStyle = selected ? '#0b57d0' : accentColor
+  ctx.lineWidth = selected ? 3.2 : (dimmed ? 1.2 : 2.0)
   ctx.beginPath()
   ctx.roundRect(4, 4, w - 8, h - 8, r)
   ctx.fill()
   ctx.stroke()
 
-  // 左侧色条
-  ctx.fillStyle = accentColor
+  ctx.fillStyle = selected ? '#0b57d0' : accentColor
   ctx.beginPath()
   ctx.roundRect(4, 4, 6, h - 8, [r, 0, 0, r])
   ctx.fill()
 
-  ctx.fillStyle = dimmed ? '#5a5f66' : '#1a1c1e'
+  ctx.fillStyle = dimmed ? '#8e96a4' : '#1a1c1e'
   ctx.font = '600 15px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
   ctx.fillText(title, 18, 32)
 
-  ctx.fillStyle = '#444746'
+  ctx.fillStyle = dimmed ? '#9aa0a6' : '#444746'
   ctx.font = '12.5px ui-monospace, Menlo, Consolas, monospace'
   ctx.fillText(subtitle, 18, 55)
 
   const tex = new THREE.CanvasTexture(canvas)
   tex.needsUpdate = true
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false })
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    opacity: dimmed ? 0.35 : 1.0,
+    depthTest: false
+  })
   const sprite = new THREE.Sprite(mat)
-  sprite.scale.set(3.55, 1.04, 1)
+  sprite.scale.set(3.45, 1.0, 1)
   return sprite
 }
 
-function addNodeMesh(pos, colorHex, radius, title, subtitle, dimmed = false) {
+function addNodeMesh(id, pos, colorHex, radius, title, subtitle, offline = false, dimmed = false, selected = false) {
   const geo = new THREE.SphereGeometry(radius, 32, 32)
+  const effectiveOpacity = dimmed ? 0.22 : (offline ? 0.45 : 0.96)
   const mat = new THREE.MeshStandardMaterial({
     color: colorHex,
     roughness: 0.25,
     metalness: 0.12,
-    transparent: dimmed,
-    opacity: dimmed ? 0.42 : 0.96
+    transparent: true,
+    opacity: effectiveOpacity
   })
   const mesh = new THREE.Mesh(geo, mat)
   mesh.position.copy(pos)
+  mesh.userData.nodeId = id
   graphGroup.add(mesh)
+  clickableMeshes.push(mesh)
 
-  if (!dimmed) {
-    const ringGeo = new THREE.RingGeometry(radius * 1.18, radius * 1.38, 32)
+  if (!offline || selected) {
+    const ringGeo = new THREE.RingGeometry(radius * (selected ? 1.25 : 1.18), radius * (selected ? 1.52 : 1.38), 32)
     const ringMat = new THREE.MeshBasicMaterial({
-      color: colorHex,
+      color: selected ? 0x0b57d0 : colorHex,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.28
+      opacity: dimmed ? 0.08 : (selected ? 0.72 : 0.28)
     })
     const ring = new THREE.Mesh(ringGeo, ringMat)
     ring.position.copy(pos)
@@ -91,31 +106,40 @@ function addNodeMesh(pos, colorHex, radius, title, subtitle, dimmed = false) {
     graphGroup.add(ring)
   }
 
-  const label = makeLabelSprite(title, subtitle, `#${colorHex.toString(16).padStart(6, '0')}`, dimmed)
-  label.position.set(pos.x, pos.y + radius + 0.95, pos.z)
+  const label = makeLabelSprite(title, subtitle, `#${colorHex.toString(16).padStart(6, '0')}`, dimmed, selected)
+  label.position.set(pos.x, pos.y + radius + 0.85, pos.z)
   graphGroup.add(label)
 }
 
-function addCurvedLink(from, to, colorHex, animated = true, dashed = false) {
+function addCurvedLink(from, to, colorHex, { animated = true, dashed = false, bidirectional = false, arcLift = 0.85, dimmed = false } = {}) {
   const mid = new THREE.Vector3().addVectors(from, to).multiplyScalar(0.5)
-  mid.y += 0.95
+  mid.y += arcLift
   const curve = new THREE.QuadraticBezierCurve3(from, mid, to)
   const points = curve.getPoints(32)
   const geo = new THREE.BufferGeometry().setFromPoints(points)
+  const opacity = dimmed ? 0.09 : (dashed ? 0.5 : 0.65)
   const mat = dashed
-    ? new THREE.LineDashedMaterial({ color: colorHex, dashSize: 0.35, gapSize: 0.25, transparent: true, opacity: 0.45 })
-    : new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.55 })
+    ? new THREE.LineDashedMaterial({ color: colorHex, dashSize: 0.35, gapSize: 0.25, transparent: true, opacity })
+    : new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity })
   const line = new THREE.Line(geo, mat)
   if (dashed) line.computeLineDistances()
   graphGroup.add(line)
 
-  if (animated) {
+  if (animated && !dimmed) {
     for (let k = 0; k < 2; ++k) {
-      const pGeo = new THREE.SphereGeometry(0.14, 12, 12)
+      const pGeo = new THREE.SphereGeometry(0.12, 12, 12)
       const pMat = new THREE.MeshBasicMaterial({ color: colorHex })
       const dot = new THREE.Mesh(pGeo, pMat)
       graphGroup.add(dot)
-      particles.push({ mesh: dot, curve, t: k * 0.5, speed: 0.0045 + Math.random() * 0.002 })
+      particles.push({ mesh: dot, curve, t: k * 0.5, speed: 0.005, reverse: false })
+    }
+    if (bidirectional) {
+      // 响应回程粒子（浅蓝）体现请求/返回双向直连
+      const rGeo = new THREE.SphereGeometry(0.11, 12, 12)
+      const rMat = new THREE.MeshBasicMaterial({ color: 0x0b57d0 })
+      const rDot = new THREE.Mesh(rGeo, rMat)
+      graphGroup.add(rDot)
+      particles.push({ mesh: rDot, curve, t: 0.25, speed: 0.005, reverse: true })
     }
   }
 }
@@ -136,105 +160,286 @@ function rebuildGraph() {
   if (!graphGroup) return
   disposeGroup(graphGroup)
   particles = []
+  clickableMeshes = []
 
-  const gatewayPos = new THREE.Vector3(0, 5.4, 0)
-  const registryPos = new THREE.Vector3(-4.2, 1.4, 0)
-  const topicPos = new THREE.Vector3(5.2, 1.4, 0)
+  const showControl = props.layerFilter !== 'data'
+  const showData = props.layerFilter !== 'control'
+  const sel = props.selectedId
 
-  addNodeMesh(gatewayPos, 0x0b57d0, 0.72, 'Web 控制台 & 压测引擎', '127.0.0.1:8082 (HTTP)', false)
-  addNodeMesh(registryPos, 0x0842a0, 0.85, 'RegisterServer 注册中心', '127.0.0.1:8081 (TCP)', false)
+  const consumerList = props.consumers?.length
+    ? props.consumers
+    : [
+        { id: 'gateway-console', label: '控制台调试端', total_calls: 0, targets: [] },
+        { id: 'order-consumer', label: '订单业务消费端', total_calls: 0, targets: [] },
+        { id: 'bench-runner', label: '高并发压测引擎', total_calls: 0, targets: [] }
+      ]
+
+  const visibleNodes = props.nodes.filter(n => props.showStandby || n.online)
   const tsOnline = Boolean(props.topicServer?.online)
+  const tclients = props.topicClients || []
+
+  // 上层控制平面 (y = +4.4)
+  const registryId = 'registry'
+  const topicId = 'topic-server'
+  const registryPos = new THREE.Vector3(-1.8, 4.4, 0)
+  const topicPos = new THREE.Vector3(5.6, 4.4, 0)
+
+  // 计算哪些节点和选中节点存在直连/控制关系（用于点击聚焦淡化无关节点）
+  const activeEdges = [] // { from, to, color, opts }
+  const relatedIds = new Set()
+  if (sel) relatedIds.add(sel)
+
+  const consumerIds = consumerList.map(c => `consumer-${c.id}`)
+  const rpcIds = visibleNodes.map(n => `rpc-${n.port}`)
+  const subIds = tclients.map(c => `sub-${c.port}`)
+
+  // 预计算空间坐标：下层数据面 (y = -1.6 附近)
+  const posMap = {
+    [registryId]: registryPos,
+    [topicId]: topicPos
+  }
+
+  consumerList.forEach((c, idx) => {
+    const span = Math.max(1, consumerList.length - 1)
+    const z = consumerList.length === 1 ? 0 : (idx / span - 0.5) * 6.8
+    posMap[`consumer-${c.id}`] = new THREE.Vector3(-7.4, -1.5, z)
+  })
+
+  const rpcCount = visibleNodes.length
+  const radius = Math.max(4.4, Math.min(6.4, rpcCount * 0.82))
+  visibleNodes.forEach((n, idx) => {
+    const angle = rpcCount === 1
+      ? 0
+      : (-Math.PI * 0.42) + (idx / Math.max(1, rpcCount - 1)) * (Math.PI * 0.84)
+    const x = -0.2 + Math.cos(angle) * radius * 0.72
+    const z = Math.sin(angle) * radius * 0.92
+    // 相邻节点高度交替错开，彻底消除默认视角标签遮挡
+    const y = (idx % 2 === 0) ? -1.9 : -0.75
+    posMap[`rpc-${n.port}`] = new THREE.Vector3(x, y, z)
+  })
+
+  tclients.forEach((c, idx) => {
+    const span = Math.max(1, tclients.length - 1)
+    const z = tclients.length === 1 ? 0 : (idx / span - 0.5) * 6.0
+    posMap[`sub-${c.port}`] = new THREE.Vector3(7.6, -1.6, z)
+  })
+
+  // 收集控制面边
+  if (showControl) {
+    consumerIds.forEach(cid => {
+      activeEdges.push({ from: registryId, to: cid, color: 0x4a7bd0, opts: { animated: true, dashed: true, arcLift: 0.4 } })
+    })
+    visibleNodes.forEach(n => {
+      const rid = `rpc-${n.port}`
+      activeEdges.push({
+        from: rid,
+        to: registryId,
+        color: n.online ? 0x4a7bd0 : 0x9aa4b2,
+        opts: { animated: Boolean(n.online), dashed: true, arcLift: 0.35 }
+      })
+    })
+    tclients.forEach(c => {
+      const sid = `sub-${c.port}`
+      activeEdges.push({
+        from: topicId,
+        to: sid,
+        color: c.online && tsOnline ? 0x0284c7 : 0x9aa4b2,
+        opts: { animated: false, dashed: true, arcLift: 0.3 }
+      })
+    })
+  }
+
+  // 收集数据面边（水平双向流光弧线）
+  if (showData) {
+    const onlineRpcPorts = new Set(visibleNodes.filter(n => n.online).map(n => n.port))
+    const rpcByPort = new Map(visibleNodes.map(n => [n.port, n]))
+
+    consumerList.forEach((c, cIdx) => {
+      const cid = `consumer-${c.id}`
+      const targets = Array.isArray(c.targets) ? c.targets : []
+      if (targets.length > 0) {
+        targets.forEach(t => {
+          if (!onlineRpcPorts.has(t.port)) return
+          const n = rpcByPort.get(t.port)
+          const mode = n?.fault_mode || 'normal'
+          const cooled = t.state === 'cooling_down' || t.state === 'pending_probe'
+          const color = cooled ? 0xb3261e : mode === 'failing' ? 0xb3261e : mode === 'slow' ? 0xc57600 : 0x137333
+          activeEdges.push({
+            from: cid,
+            to: `rpc-${t.port}`,
+            color,
+            opts: {
+              animated: !cooled,
+              dashed: cooled,
+              bidirectional: !cooled,
+              arcLift: 0.55
+            }
+          })
+        })
+      } else if (cIdx === 0 || sel === cid) {
+        // 尚无调用记录时，首端或选中消费端展示直连候选路径
+        visibleNodes.filter(n => n.online).forEach(n => {
+          activeEdges.push({
+            from: cid,
+            to: `rpc-${n.port}`,
+            color: 0x137333,
+            opts: { animated: true, dashed: false, bidirectional: true, arcLift: 0.55 }
+          })
+        })
+      }
+    })
+
+    tclients.forEach(c => {
+      const cOnline = Boolean(c.online)
+      if (cOnline && tsOnline) {
+        activeEdges.push({
+          from: topicId,
+          to: `sub-${c.port}`,
+          color: 0x0284c7,
+          opts: { animated: true, dashed: false, bidirectional: false, arcLift: 0.6 }
+        })
+      }
+    })
+  }
+
+  if (sel) {
+    for (const e of activeEdges) {
+      if (e.from === sel) relatedIds.add(e.to)
+      if (e.to === sel) relatedIds.add(e.from)
+    }
+  }
+  const isDimmedNode = (id) => Boolean(sel && !relatedIds.has(id))
+  const isDimmedEdge = (from, to) => Boolean(sel && from !== sel && to !== sel)
+
+  // 绘制节点
   addNodeMesh(
-    topicPos,
-    tsOnline ? 0x0284c7 : 0x8e96a4,
-    0.78,
-    'TopicServer 主题中心',
-    tsOnline ? `:18086 · ${props.topicServer.topic_count || 0} 主题` : ':18086 (未启动)',
-    !tsOnline
+    registryId, registryPos, 0x0842a0, 0.84,
+    'RegisterServer 注册中心', '127.0.0.1:8081 (控制面)',
+    false, isDimmedNode(registryId), sel === registryId
+  )
+  addNodeMesh(
+    topicId, topicPos, tsOnline ? 0x0284c7 : 0x8e96a4, 0.76,
+    'TopicServer 主题中心', tsOnline ? `:18086 · ${props.topicServer.topic_count || 0} 主题` : ':18086 (离线)',
+    !tsOnline, isDimmedNode(topicId), sel === topicId
   )
 
-  addCurvedLink(gatewayPos, registryPos, 0x0b57d0, true, false)
-  addCurvedLink(gatewayPos, topicPos, tsOnline ? 0x0284c7 : 0x8e96a4, tsOnline, !tsOnline)
+  consumerList.forEach(c => {
+    const cid = `consumer-${c.id}`
+    const sub = c.total_calls > 0 ? `${c.id} · ${c.total_calls} 次调用` : `${c.id} · 待命`
+    addNodeMesh(
+      cid, posMap[cid], 0x0b57d0, 0.58,
+      c.label, sub,
+      false, isDimmedNode(cid), sel === cid
+    )
+  })
 
-  // 下层左侧：RPC 集群节点弧形排布
-  const visibleNodes = props.nodes.filter(n => props.showStandby || n.online)
-  const count = visibleNodes.length
-  const radius = Math.max(5.2, Math.min(7.2, count * 0.92))
-  visibleNodes.forEach((n, idx) => {
-    const angle = count === 1
-      ? Math.PI / 2
-      : (-Math.PI * 0.55) + (idx / Math.max(1, count - 1)) * (Math.PI * 1.4)
-    const x = registryPos.x + Math.cos(angle) * radius * 0.95
-    const z = Math.sin(angle) * radius * 0.82
-    const pos = new THREE.Vector3(x, -3.0, z)
-
+  visibleNodes.forEach(n => {
+    const rid = `rpc-${n.port}`
     const isOnline = Boolean(n.online)
     const mode = n.fault_mode || 'normal'
     const color = !isOnline ? 0x8e96a4 : mode === 'failing' ? 0xb3261e : mode === 'slow' ? 0xc57600 : 0x137333
     const statusTag = !isOnline
-      ? '备用/离线'
+      ? '备用待命'
       : mode === 'failing'
         ? `故障 ${n.fail_rate}%`
         : mode === 'slow'
           ? `慢节点 +${n.delay_ms}ms`
-          : `${n.method_count} 方法`
-    addNodeMesh(pos, color, isOnline ? 0.56 : 0.44, `RPC :${n.port}`, statusTag, !isOnline)
-    addCurvedLink(pos, registryPos, color, isOnline, !isOnline)
+          : (n.qps_60s > 0 ? `${n.method_count} 方法 · ${n.qps_60s.toFixed(0)} QPS` : `${n.method_count} 方法`)
+    addNodeMesh(
+      rid, posMap[rid], color, isOnline ? 0.54 : 0.42,
+      `RPC :${n.port}`, statusTag,
+      !isOnline, isDimmedNode(rid), sel === rid
+    )
   })
 
-  // 下层右侧：Topic 订阅客户端弧形排布
-  const tclients = props.topicClients || []
-  tclients.forEach((c, idx) => {
-    const span = Math.max(1, tclients.length - 1)
-    const offset = tclients.length === 1 ? 0 : (idx / span - 0.5) * 5.2
-    const pos = new THREE.Vector3(topicPos.x + 1.4, -3.0, offset)
+  tclients.forEach(c => {
+    const sid = `sub-${c.port}`
     const cOnline = Boolean(c.online)
-    const color = cOnline ? 0x0284c7 : 0x8e96a4
-    addNodeMesh(pos, color, 0.48, c.name, `:${c.port} · 收 ${c.messages} 条`, !cOnline)
-    addCurvedLink(topicPos, pos, color, cOnline && tsOnline, !(cOnline && tsOnline))
+    addNodeMesh(
+      sid, posMap[sid], cOnline ? 0x0284c7 : 0x8e96a4, 0.48,
+      c.name, `:${c.port} · 收 ${c.messages} 条`,
+      !cOnline, isDimmedNode(sid), sel === sid
+    )
   })
+
+  // 绘制连线
+  for (const e of activeEdges) {
+    const fromPos = posMap[e.from]
+    const toPos = posMap[e.to]
+    if (!fromPos || !toPos) continue
+    addCurvedLink(fromPos, toPos, e.color, {
+      ...e.opts,
+      dimmed: isDimmedEdge(e.from, e.to)
+    })
+  }
 }
 
 function resetCamera() {
   if (!camera || !controls) return
-  camera.position.set(1.8, 8.8, 22.0)
-  controls.target.set(0.4, 0.4, 0)
+  camera.position.set(0.6, 8.2, 22.8)
+  controls.target.set(0.2, 0.4, 0)
   controls.update()
+}
+
+function onPointerDown(e) {
+  pointerDownPos = { x: e.clientX, y: e.clientY }
+}
+
+function onPointerUp(e) {
+  if (!pointerDownPos || !renderer || !camera) return
+  const dx = e.clientX - pointerDownPos.x
+  const dy = e.clientY - pointerDownPos.y
+  pointerDownPos = null
+  if (Math.hypot(dx, dy) > 6) return // 拖拽旋转不触发点击
+
+  const rect = renderer.domElement.getBoundingClientRect()
+  pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
+  pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
+  raycaster.setFromCamera(pointerNdc, camera)
+  const hits = raycaster.intersectObjects(clickableMeshes, false)
+  if (hits.length > 0) {
+    const clickedId = hits[0].object.userData.nodeId
+    emit('select-node', clickedId === props.selectedId ? null : clickedId)
+  } else {
+    emit('select-node', null)
+  }
 }
 
 function initScene() {
   const el = mountEl.value
   if (!el) return
   const width = el.clientWidth || 800
-  const height = el.clientHeight || 440
+  const height = el.clientHeight || 480
 
   scene = new THREE.Scene()
   scene.background = new THREE.Color(0xf8fafd)
 
   camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200)
-  camera.position.set(1.8, 8.8, 22.0)
+  camera.position.set(0.6, 8.2, 22.8)
 
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
   renderer.setSize(width, height)
   el.appendChild(renderer.domElement)
+  renderer.domElement.addEventListener('pointerdown', onPointerDown)
+  renderer.domElement.addEventListener('pointerup', onPointerUp)
 
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.dampingFactor = 0.06
-  controls.target.set(0.4, 0.5, 0)
+  controls.target.set(0.2, 0.4, 0)
   controls.minDistance = 8
-  controls.maxDistance = 38
+  controls.maxDistance = 42
   controls.autoRotate = autoRotate.value
-  controls.autoRotateSpeed = 0.65
+  controls.autoRotateSpeed = 0.6
 
-  scene.add(new THREE.AmbientLight(0xffffff, 0.88))
-  const dirLight = new THREE.DirectionalLight(0xffffff, 0.72)
+  scene.add(new THREE.AmbientLight(0xffffff, 0.9))
+  const dirLight = new THREE.DirectionalLight(0xffffff, 0.7)
   dirLight.position.set(10, 18, 12)
   scene.add(dirLight)
 
-  const grid = new THREE.GridHelper(28, 28, 0xc2cad6, 0xe8ecf2)
-  grid.position.y = -4.2
+  const grid = new THREE.GridHelper(30, 30, 0xc2cad6, 0xe8ecf2)
+  grid.position.y = -3.4
   scene.add(grid)
 
   graphGroup = new THREE.Group()
@@ -245,7 +450,8 @@ function initScene() {
     animId = requestAnimationFrame(animate)
     for (const p of particles) {
       p.t = (p.t + p.speed) % 1
-      p.mesh.position.copy(p.curve.getPoint(p.t))
+      const u = p.reverse ? (1 - p.t) : p.t
+      p.mesh.position.copy(p.curve.getPoint(u))
     }
     controls.autoRotate = autoRotate.value
     controls.update()
@@ -269,7 +475,7 @@ function initScene() {
 onMounted(initScene)
 
 watch(
-  () => [props.nodes, props.topicServer, props.topicClients, props.showStandby],
+  () => [props.nodes, props.consumers, props.topicServer, props.topicClients, props.showStandby, props.layerFilter, props.selectedId],
   rebuildGraph,
   { deep: true }
 )
@@ -277,6 +483,10 @@ watch(
 onUnmounted(() => {
   cancelAnimationFrame(animId)
   resizeObserver?.disconnect()
+  if (renderer?.domElement) {
+    renderer.domElement.removeEventListener('pointerdown', onPointerDown)
+    renderer.domElement.removeEventListener('pointerup', onPointerUp)
+  }
   if (graphGroup) disposeGroup(graphGroup)
   controls?.dispose()
   renderer?.dispose()
@@ -290,7 +500,7 @@ onUnmounted(() => {
   <div class="topo3d-wrap">
     <div ref="mountEl" class="topo3d-canvas"></div>
     <div class="topo3d-toolbar">
-      <span class="topo3d-hint">左键旋转 · 滚轮缩放 · 右键平移</span>
+      <span class="topo3d-hint">左键旋转 · 点击球体聚焦链路 · 滚轮缩放</span>
       <el-switch v-model="autoRotate" size="small" active-text="自动旋转" />
       <el-button size="small" @click="resetCamera">重置视角</el-button>
     </div>
@@ -301,7 +511,7 @@ onUnmounted(() => {
 .topo3d-wrap {
   position: relative;
   width: 100%;
-  height: 460px;
+  height: 490px;
   overflow: hidden;
   background: var(--bg-canvas);
 }
@@ -309,6 +519,11 @@ onUnmounted(() => {
 .topo3d-canvas {
   width: 100%;
   height: 100%;
+  cursor: grab;
+}
+
+.topo3d-canvas:active {
+  cursor: grabbing;
 }
 
 .topo3d-toolbar {
@@ -326,7 +541,7 @@ onUnmounted(() => {
 }
 
 .topo3d-hint {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text-muted);
 }
 </style>

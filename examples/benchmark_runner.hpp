@@ -34,6 +34,12 @@ inline bool parseRoutingStrategy(const std::string& name, client::RoutingStrateg
     return false;
 }
 
+struct ConsumerProfile {
+    std::string id;
+    std::string label;
+    std::string role;
+};
+
 class BenchmarkRunner {
 public:
     BenchmarkRunner(int registry_port, std::shared_ptr<database::ServiceStore> store)
@@ -49,47 +55,153 @@ public:
         if (to_join.joinable()) to_join.join();
     }
 
-    std::shared_ptr<client::RpcClient> client() {
-        std::lock_guard<std::mutex> lock(client_mutex_);
-        if (!rpc_client_) {
-            rpc_client_ = std::make_shared<client::RpcClient>(true, "127.0.0.1", registry_port_);
-        }
-        return rpc_client_;
+    static const std::vector<ConsumerProfile>& profiles() {
+        static const std::vector<ConsumerProfile> list = {
+            {"gateway-console", "控制台调试端", "debug"},
+            {"order-consumer", "订单业务消费端", "service"},
+            {"bench-runner", "高并发压测引擎", "benchmark"}
+        };
+        return list;
     }
 
-    void resetRouting() {
-        client()->resetFeedback();
+    static bool isKnownConsumer(const std::string& id) {
+        for (const auto& p : profiles()) if (p.id == id) return true;
+        return false;
+    }
+
+    static std::string consumerLabel(const std::string& id) {
+        for (const auto& p : profiles()) if (p.id == id) return p.label;
+        return id;
+    }
+
+    std::shared_ptr<client::RpcClient> client(const std::string& client_id = "bench-runner") {
+        const std::string key = isKnownConsumer(client_id) ? client_id : "bench-runner";
+        std::lock_guard<std::mutex> lock(client_mutex_);
+        auto& cli = consumers_[key];
+        if (!cli) {
+            cli = std::make_shared<client::RpcClient>(true, "127.0.0.1", registry_port_);
+        }
+        return cli;
+    }
+
+    void resetRouting(const std::string& client_id = "") {
+        if (!client_id.empty()) {
+            if (isKnownConsumer(client_id)) client(client_id)->resetFeedback();
+            return;
+        }
+        std::vector<std::shared_ptr<client::RpcClient>> active;
+        {
+            std::lock_guard<std::mutex> lock(client_mutex_);
+            for (const auto& [id, cli] : consumers_) {
+                if (cli) active.push_back(cli);
+            }
+        }
+        for (const auto& cli : active) cli->resetFeedback();
     }
 
     void requestStop() {
         stop_requested_.store(true);
     }
 
-    Json::Value feedbackJson(bool persist_snapshot = false) {
-        auto cli = client();
-        auto fb = cli->feedbackSnapshot();
+    Json::Value consumersJson() {
+        Json::Value out(Json::arrayValue);
+        for (const auto& p : profiles()) {
+            auto cli = client(p.id);
+            auto fb = cli->feedbackSnapshot();
+            struct NodeAgg {
+                std::string host;
+                int port = 0;
+                int methods = 0;
+                uint64_t total_calls = 0;
+                double lat_sum = 0.0;
+                int lat_cnt = 0;
+                std::string worst_state = "healthy";
+            };
+            std::map<std::string, NodeAgg> node_map;
+            uint64_t sum_calls = 0;
+            int cooling_count = 0;
+            for (const auto& [method, items] : fb) {
+                for (const auto& item : items) {
+                    const std::string key = item.host.first + ":" + std::to_string(item.host.second);
+                    auto& agg = node_map[key];
+                    agg.host = item.host.first;
+                    agg.port = item.host.second;
+                    ++agg.methods;
+                    agg.total_calls += item.total_calls;
+                    sum_calls += item.total_calls;
+                    if (item.last_feedback_age_ms >= 0) {
+                        agg.lat_sum += item.avg_latency_ms;
+                        ++agg.lat_cnt;
+                    }
+                    const std::string st = nodeStateToString(item.state);
+                    if (st == "cooling_down" || st == "pending_probe") ++cooling_count;
+                    if (st == "cooling_down") agg.worst_state = "cooling_down";
+                    else if (st == "probing" && agg.worst_state != "cooling_down") agg.worst_state = "probing";
+                    else if (st == "pending_probe" && agg.worst_state == "healthy") agg.worst_state = "pending_probe";
+                }
+            }
+            Json::Value targets(Json::arrayValue);
+            for (const auto& [key, agg] : node_map) {
+                Json::Value t(Json::objectValue);
+                t["host"] = agg.host;
+                t["port"] = agg.port;
+                t["methods"] = agg.methods;
+                t["total_calls"] = Json::UInt64(agg.total_calls);
+                t["avg_latency_ms"] = agg.lat_cnt > 0 ? (agg.lat_sum / agg.lat_cnt) : 0.0;
+                t["state"] = agg.worst_state;
+                targets.append(t);
+            }
+            Json::Value item(Json::objectValue);
+            item["id"] = p.id;
+            item["label"] = p.label;
+            item["role"] = p.role;
+            item["active"] = true;
+            item["method_count"] = Json::UInt64(fb.size());
+            item["host_count"] = Json::UInt64(node_map.size());
+            item["total_calls"] = Json::UInt64(sum_calls);
+            item["cooling_count"] = cooling_count;
+            item["targets"] = targets;
+            out.append(item);
+        }
+        return out;
+    }
+
+    Json::Value feedbackJson(bool persist_snapshot = false, const std::string& filter_client = "") {
+        std::vector<std::pair<std::string, std::shared_ptr<client::RpcClient>>> targets;
+        if (!filter_client.empty() && isKnownConsumer(filter_client)) {
+            targets.emplace_back(filter_client, client(filter_client));
+        } else {
+            for (const auto& p : profiles()) {
+                targets.emplace_back(p.id, client(p.id));
+            }
+        }
         Json::Value rows(Json::arrayValue);
-        for (const auto& [method, items] : fb) {
-            for (const auto& item : items) {
-                Json::Value row(Json::objectValue);
-                const std::string state_str = nodeStateToString(item.state);
-                row["method"] = method;
-                row["host"] = item.host.first;
-                row["port"] = item.host.second;
-                row["avg_latency_ms"] = item.avg_latency_ms;
-                row["failure_rate"] = item.failure_rate;
-                row["consecutive_failures"] = item.consecutive_failures;
-                row["inflight"] = item.inflight;
-                row["total_calls"] = Json::UInt64(item.total_calls);
-                row["success_calls"] = Json::UInt64(item.success_calls);
-                row["last_feedback_age_ms"] = Json::Int64(item.last_feedback_age_ms);
-                row["state"] = state_str;
-                rows.append(row);
-                if (persist_snapshot && store_) {
-                    store_->recordRoutingFeedback(
-                        method, item.host, item.avg_latency_ms, item.failure_rate,
-                        item.consecutive_failures, item.inflight, state_str,
-                        item.total_calls, item.last_feedback_age_ms);
+        for (const auto& [cid, cli] : targets) {
+            auto fb = cli->feedbackSnapshot();
+            for (const auto& [method, items] : fb) {
+                for (const auto& item : items) {
+                    Json::Value row(Json::objectValue);
+                    const std::string state_str = nodeStateToString(item.state);
+                    row["client_id"] = cid;
+                    row["client_label"] = consumerLabel(cid);
+                    row["method"] = method;
+                    row["host"] = item.host.first;
+                    row["port"] = item.host.second;
+                    row["avg_latency_ms"] = item.avg_latency_ms;
+                    row["failure_rate"] = item.failure_rate;
+                    row["consecutive_failures"] = item.consecutive_failures;
+                    row["inflight"] = item.inflight;
+                    row["total_calls"] = Json::UInt64(item.total_calls);
+                    row["success_calls"] = Json::UInt64(item.success_calls);
+                    row["last_feedback_age_ms"] = Json::Int64(item.last_feedback_age_ms);
+                    row["state"] = state_str;
+                    rows.append(row);
+                    if (persist_snapshot && store_ && item.total_calls > 0) {
+                        store_->recordRoutingFeedback(
+                            method, item.host, item.avg_latency_ms, item.failure_rate,
+                            item.consecutive_failures, item.inflight, state_str,
+                            item.total_calls, item.last_feedback_age_ms);
+                    }
                 }
             }
         }
@@ -100,7 +212,13 @@ public:
                const Json::Value& params, const std::string& call_type,
                const std::string& routing_name, int concurrency,
                const std::string& mode, int total_requests, int duration_seconds,
-               bool reset_before_run, std::string& error_out) {
+               bool reset_before_run, std::string& error_out,
+               const std::string& client_id = "bench-runner") {
+        if (!client_id.empty() && !isKnownConsumer(client_id)) {
+            error_out = "无效的消费者客户端标识";
+            return false;
+        }
+        const std::string active_client = client_id.empty() ? "bench-runner" : client_id;
         client::RoutingStrategy strategy;
         if (!parseRoutingStrategy(routing_name, strategy)) {
             error_out = "无效的选路策略";
@@ -134,7 +252,7 @@ public:
         }
         if (coordinator_.joinable()) coordinator_.join();
 
-        auto cli = client();
+        auto cli = client(active_client);
         if (reset_before_run) {
             cli->resetFeedback();
         }
@@ -157,6 +275,7 @@ public:
         active_meta_["method"] = method;
         active_meta_["callType"] = call_type;
         active_meta_["routing"] = routing_name;
+        active_meta_["clientId"] = active_client;
         active_meta_["mode"] = mode;
         active_meta_["concurrency"] = concurrency;
         active_meta_["total_requests"] = total_requests;
@@ -164,7 +283,7 @@ public:
 
         auto store = store_;
 
-        coordinator_ = std::thread([this, cli, store, experiment_name, method, params,
+        coordinator_ = std::thread([this, cli, store, active_client, experiment_name, method, params,
                                     call_type, routing_name, strategy, concurrency,
                                     mode, total_requests, duration_seconds]() {
             struct Sample {
@@ -322,6 +441,7 @@ public:
 
             Json::Value report(Json::objectValue);
             report["experiment_name"] = experiment_name;
+            report["clientId"] = active_client;
             report["method"] = method;
             report["callType"] = call_type;
             report["routing"] = routing_name;
@@ -346,7 +466,7 @@ public:
             if (store) {
                 store->recordBenchmark(report);
             }
-            feedbackJson(true);
+            feedbackJson(true, active_client);
 
             {
                 std::lock_guard<std::mutex> slock(state_mutex_);
@@ -388,7 +508,7 @@ private:
     int registry_port_;
     std::shared_ptr<database::ServiceStore> store_;
     std::mutex client_mutex_;
-    std::shared_ptr<client::RpcClient> rpc_client_;
+    std::map<std::string, std::shared_ptr<client::RpcClient>> consumers_;
 
     std::mutex state_mutex_;
     std::thread coordinator_;

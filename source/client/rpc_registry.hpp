@@ -79,7 +79,9 @@ namespace myrpc {
             static constexpr size_t kWindowSize = 20;
             static constexpr uint32_t kConsecutiveFailThreshold = 3;
             static constexpr double kFailureRateThreshold = 0.5;
+            static constexpr double kEwmaAlpha = 0.3;
             static constexpr int64_t kFeedbackExpireMs = 30000;
+            static constexpr int64_t kProbeTimeoutMs = 5000;
             static constexpr int kBaseCooldownMs = 2000;
             static constexpr int kMaxCooldownMs = 16000;
 
@@ -125,8 +127,17 @@ namespace myrpc {
                     ++m.total_calls;
                     if (success) ++m.success_calls;
 
-                    m.window.emplace_back(std::max(0.0, latency_ms), success);
+                    const double sample_ms = std::max(0.0, latency_ms);
+                    m.window.emplace_back(sample_ms, success);
                     if (m.window.size() > kWindowSize) m.window.pop_front();
+                    if (!m.has_latency) {
+                        m.ewma_latency_ms = sample_ms;
+                        m.has_latency = true;
+                    } else if (was_probing && success) {
+                        m.ewma_latency_ms = sample_ms;
+                    } else {
+                        m.ewma_latency_ms = kEwmaAlpha * sample_ms + (1.0 - kEwmaAlpha) * m.ewma_latency_ms;
+                    }
 
                     if (success) {
                         m.consecutive_failures = 0;
@@ -134,7 +145,7 @@ namespace myrpc {
                         if (was_probing) {
                             // 探测成功后清理窗口中的历史失败样本，使节点平滑恢复参与选路
                             m.window.clear();
-                            m.window.emplace_back(std::max(0.0, latency_ms), true);
+                            m.window.emplace_back(sample_ms, true);
                             m.state = NodeHealthState::Healthy;
                         } else if (m.window.size() < 5 || calcFailureRate(m) < kFailureRateThreshold) {
                             m.state = NodeHealthState::Healthy;
@@ -201,6 +212,8 @@ namespace myrpc {
                 uint32_t inflight = 0;
                 uint64_t total_calls = 0;
                 uint64_t success_calls = 0;
+                double ewma_latency_ms = 0.0;
+                bool has_latency = false;
                 std::chrono::steady_clock::time_point last_feedback_at{};
                 bool has_feedback = false;
                 NodeHealthState state = NodeHealthState::Healthy;
@@ -217,10 +230,8 @@ namespace myrpc {
                 _metrics.emplace_back();
             }
             static double calcAvgLatency(const HostMetrics &m){
-                if (m.window.empty()) return 0.0;
-                double sum = 0.0;
-                for (const auto &entry : m.window) sum += entry.first;
-                return sum / static_cast<double>(m.window.size());
+                if (!m.has_latency) return 0.0;
+                return m.ewma_latency_ms;
             }
             static double calcFailureRate(const HostMetrics &m){
                 if (m.window.empty()) return 0.0;
@@ -247,7 +258,7 @@ namespace myrpc {
             }
             size_t chooseAdaptiveUnlocked(){
                 auto now = std::chrono::steady_clock::now();
-                // 1. 检查健康节点反馈是否已过期，若过期则标记为待探测
+                // 1. 检查健康节点反馈是否已过期，若过期则标记为待探测；同时回收超时未响应的探测锁
                 for (size_t i = 0; i < _hosts.size(); ++i){
                     auto &m = _metrics[i];
                     if (m.state == NodeHealthState::Healthy && m.has_feedback) {
@@ -256,6 +267,17 @@ namespace myrpc {
                         if (age_ms >= kFeedbackExpireMs) {
                             m.state = NodeHealthState::PendingProbe;
                             m.next_probe_at = now;
+                        }
+                    } else if (m.state == NodeHealthState::Probing && m.probe_inflight) {
+                        auto probe_age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now - m.last_probe_at).count();
+                        if (probe_age_ms >= kProbeTimeoutMs) {
+                            m.probe_inflight = false;
+                            if (m.inflight > 0) --m.inflight;
+                            ++m.consecutive_failures;
+                            m.cooldown_ms = std::min(m.cooldown_ms * 2, kMaxCooldownMs);
+                            m.state = NodeHealthState::CoolingDown;
+                            m.next_probe_at = now + std::chrono::milliseconds(m.cooldown_ms);
                         }
                     }
                 }

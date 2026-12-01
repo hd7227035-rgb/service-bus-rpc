@@ -30,6 +30,8 @@ using HealthRecord = std::pair<std::chrono::steady_clock::time_point, int>;
 using HealthSnapshot = std::function<std::map<std::string, std::map<Address, HealthRecord>>()>;
 using RpcInvoker = std::function<RpcResult(const std::string&, const Json::Value&, const std::string&,
                                            Address&, client::RoutingStrategy)>;
+using MultiRpcInvoker = std::function<RpcResult(const std::string&, const std::string&, const Json::Value&,
+                                                const std::string&, Address&, client::RoutingStrategy)>;
 
 inline std::string json(const Json::Value& value) {
     Json::StreamWriterBuilder writer;
@@ -72,7 +74,8 @@ inline bool parseJsonBody(const std::string& raw, Json::Value& out) {
 inline Response handle(const Request& req, const std::shared_ptr<database::ServiceStore>& store,
                        const Snapshot& snapshot, const std::string& dist,
                        const HealthSnapshot& health = {}, const RpcInvoker& invoker = {},
-                       BenchmarkRunner* bench = nullptr, NodeManager* nodes = nullptr) {
+                       BenchmarkRunner* bench = nullptr, NodeManager* nodes = nullptr,
+                       const MultiRpcInvoker& multi_invoker = {}) {
     const std::string path(req.target());
 
     // 1. 主题服务端全局控制接口（创建 / 删除 / 发布，无需先选定客户端）
@@ -161,7 +164,7 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         if (method.empty() || method.size() > 128 ||
             (type != "sync" && type != "future" && type != "callback") || json(body["params"]).size() > 2048)
             return reply(400, "{\"error\":\"invalid method, parameters or call type\"}");
-        if (!invoker) return reply(503, "{\"error\":\"RPC invoker unavailable\"}");
+        if (!invoker && !multi_invoker) return reply(503, "{\"error\":\"RPC invoker unavailable\"}");
         int count = 1;
         if (body.isMember("count")) {
             if (!body["count"].isInt() || body["count"].asInt() < 1 || body["count"].asInt() > 100)
@@ -170,6 +173,11 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         }
         if (body.isMember("routing") && !body["routing"].isString())
             return reply(400, "{\"error\":\"invalid routing strategy\"}");
+        if (body.isMember("clientId") && !body["clientId"].isString())
+            return reply(400, "{\"error\":\"invalid clientId\"}");
+        const std::string client_id = body.get("clientId", "gateway-console").asString();
+        if (!BenchmarkRunner::isKnownConsumer(client_id))
+            return reply(400, "{\"error\":\"unknown consumer clientId\"}");
         const std::string routing = body.get("routing", "round_robin").asString();
         client::RoutingStrategy strategy;
         if (!parseRoutingStrategy(routing, strategy))
@@ -180,10 +188,13 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         for (int i = 0; i < count; ++i) {
             Address local;
             auto start = std::chrono::steady_clock::now();
-            RpcResult outcome = invoker(method, body["params"], type, local, strategy);
+            RpcResult outcome = multi_invoker
+                ? multi_invoker(client_id, method, body["params"], type, local, strategy)
+                : invoker(method, body["params"], type, local, strategy);
             double duration = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             Json::Value result(Json::objectValue);
             result["ok"] = outcome.status == 200;
+            result["clientId"] = client_id;
             result["host"] = local.first;
             result["port"] = local.second;
             result["callType"] = type;
@@ -202,6 +213,7 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         }
         Json::Value summary(Json::objectValue);
         summary["ok"] = succeeded == count;
+        summary["clientId"] = client_id;
         summary["count"] = count;
         summary["succeeded"] = succeeded;
         summary["calls"] = calls;
@@ -221,6 +233,7 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         const std::string method = body["method"].asString();
         const std::string call_type = body.get("callType", "sync").asString();
         const std::string routing = body.get("routing", "adaptive").asString();
+        const std::string client_id = body.get("clientId", "bench-runner").asString();
         const std::string mode = body.get("mode", "requests").asString();
         int concurrency = body.get("concurrency", 16).asInt();
         int total_requests = body.get("totalRequests", 2000).asInt();
@@ -228,7 +241,7 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         bool reset_before_run = body.get("resetBeforeRun", false).asBool();
         std::string err;
         if (!bench->start(exp_name, method, body["params"], call_type, routing, concurrency,
-                          mode, total_requests, duration_seconds, reset_before_run, err)) {
+                          mode, total_requests, duration_seconds, reset_before_run, err, client_id)) {
             Json::Value out(Json::objectValue);
             out["started"] = false;
             out["error"] = err;
@@ -247,7 +260,12 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         if (req.method() != http::verb::post) return reply(405, "{\"error\":\"POST required\"}");
         if (!validConsolePost(req)) return reply(403, "{\"error\":\"invalid request origin\"}");
         if (!bench) return reply(503, "{\"error\":\"benchmark runner unavailable\"}");
-        bench->resetRouting();
+        Json::Value body;
+        std::string client_id;
+        if (!req.body().empty() && parseJsonBody(req.body(), body) && body["clientId"].isString()) {
+            client_id = body["clientId"].asString();
+        }
+        bench->resetRouting(client_id);
         return reply(200, "{\"ok\":true}");
     }
 
@@ -314,6 +332,11 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         if (clean_path == "/api/nodes") {
             Json::Value root(Json::objectValue);
             root["nodes"] = nodes ? nodes->listJson(snapshot()) : Json::Value(Json::arrayValue);
+            return reply(200, json(root));
+        }
+        if (clean_path == "/api/consumers") {
+            Json::Value root(Json::objectValue);
+            root["consumers"] = bench ? bench->consumersJson() : Json::Value(Json::arrayValue);
             return reply(200, json(root));
         }
         if (clean_path == "/api/benchmark/status") {
@@ -396,6 +419,7 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
                 }
             }
             root["topic_clients"] = tclients;
+            root["consumers"] = bench ? bench->consumersJson() : Json::Value(Json::arrayValue);
             root["events"] = store ? store->eventHistory(10) : Json::Value(Json::arrayValue);
             root["benchmarks"] = store ? store->benchmarkHistory(5) : Json::Value(Json::arrayValue);
             return reply(200, json(root));
@@ -482,7 +506,19 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
             if (topic_name.empty() || topic_name.size() > 128) return reply(400, "{\"error\":\"invalid topic name\"}");
             Json::Value root(Json::objectValue);
             root["topic"] = topic_name;
-            root["messages"] = store ? store->topicMessages(topic_name, 100) : Json::Value(Json::arrayValue);
+            Json::Value rows = store ? store->topicMessages(topic_name, 100) : Json::Value(Json::arrayValue);
+            if (rows.empty()) {
+                std::string ts_text;
+                if (topic_http::request(topic_http::topicServerPort(), "/messages", "", ts_text)) {
+                    Json::Value live;
+                    if (parseJsonBody(ts_text, live) && live["messages"].isArray()) {
+                        for (const auto& m : live["messages"]) {
+                            if (m["topic"].asString() == topic_name) rows.append(m);
+                        }
+                    }
+                }
+            }
+            root["messages"] = rows;
             return reply(200, json(root));
         }
         if (path == "/api/topic-events") {
@@ -529,14 +565,15 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
 inline void serve(int port, const std::shared_ptr<database::ServiceStore>& store,
                   Snapshot snapshot, const std::string& dist,
                   HealthSnapshot health = {}, RpcInvoker invoker = {},
-                  BenchmarkRunner* bench = nullptr, NodeManager* nodes = nullptr) {
+                  BenchmarkRunner* bench = nullptr, NodeManager* nodes = nullptr,
+                  MultiRpcInvoker multi_invoker = {}) {
     using namespace boost::asio;
     io_context ioc;
     ip::tcp::acceptor acceptor(ioc, {ip::make_address("127.0.0.1"), static_cast<unsigned short>(port)});
     for (;;) {
         ip::tcp::socket socket(ioc);
         acceptor.accept(socket);
-        std::thread([socket = std::move(socket), store, snapshot, dist, health, invoker, bench, nodes]() mutable {
+        std::thread([socket = std::move(socket), store, snapshot, dist, health, invoker, bench, nodes, multi_invoker]() mutable {
             try {
                 beast::tcp_stream stream(std::move(socket));
                 stream.expires_after(std::chrono::seconds(10));
@@ -544,7 +581,7 @@ inline void serve(int port, const std::shared_ptr<database::ServiceStore>& store
                 http::request_parser<http::string_body> parser;
                 parser.body_limit(8192);
                 http::read(stream, buffer, parser);
-                auto response = handle(parser.get(), store, snapshot, dist, health, invoker, bench, nodes);
+                auto response = handle(parser.get(), store, snapshot, dist, health, invoker, bench, nodes, multi_invoker);
                 response.keep_alive(false);
                 http::write(stream, response);
             } catch (const std::exception&) {}

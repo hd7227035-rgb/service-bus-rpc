@@ -67,9 +67,10 @@ export const api = {
   getRpcHistory: () => getJson('/api/rpc/history'),
   callRpc: (payload) => postJson('/api/rpc/call', payload, 15000),
 
-  // 主题发布订阅（服务端全局 + 客户端控制）
+  // 主题发布订阅（服务端全局 + 客户端对等控制）
   getTopics: () => getJson('/api/topics'),
   getTopicEvents: () => getJson('/api/topic-events'),
+  getTopicMessages: (topic) => getJson(`/api/topics/${encodeURIComponent(topic)}/messages`),
   createTopic: (topic) => postJson('/api/topics/create', { topic }),
   deleteTopic: (topic) => postJson('/api/topics/delete', { topic }),
   publishTopic: (topic, message) => postJson('/api/topics/publish', { topic, message }),
@@ -77,17 +78,21 @@ export const api = {
   getTopicClients: () => getJson('/api/topic-clients'),
   getClientSubscriptions: (port) => getJson(`/api/topic-clients/${port}/subscriptions`),
   getClientMessages: (port) => getJson(`/api/topic-clients/${port}/messages`),
+  createTopicByClient: (port, topic) => postJson(`/api/topic-clients/${port}/create-topic`, { topic }),
+  publishTopicByClient: (port, topic, message) => postJson(`/api/topic-clients/${port}/publish`, { topic, message }),
+  deleteTopicByClient: (port, topic) => postJson(`/api/topic-clients/${port}/delete-topic`, { topic }),
   subscribeClient: (port, topic) => postJson(`/api/topic-clients/${port}/subscribe`, { topic }),
   unsubscribeClient: (port, topic) => postJson(`/api/topic-clients/${port}/unsubscribe`, { topic }),
   clearClientMessages: (port) => postJson(`/api/topic-clients/${port}/clear-messages`, {}),
 
-  // 高并发压测与自适应选路实验
+  // 高并发压测与自适应选路实验（支持多消费者视角）
+  getConsumers: () => getJson('/api/consumers'),
   startBenchmark: (payload) => postJson('/api/benchmark/start', payload),
   stopBenchmark: () => postJson('/api/benchmark/stop', {}),
   getBenchmarkStatus: () => getJson('/api/benchmark/status'),
   getBenchmarkHistory: () => getJson('/api/benchmark/history'),
   getRoutingFeedback: () => getJson('/api/routing/feedback'),
-  resetRouting: () => postJson('/api/routing/reset', {}),
+  resetRouting: (clientId = '') => postJson('/api/routing/reset', clientId ? { clientId } : {}),
 
   // 动态节点扩缩容与故障注入
   getNodes: () => getJson('/api/nodes'),
