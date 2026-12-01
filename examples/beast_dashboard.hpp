@@ -185,6 +185,8 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
 
         Json::Value calls(Json::arrayValue), distribution(Json::objectValue);
         int succeeded = 0;
+        int invalid_param_count = 0;
+        std::string first_error;
         for (int i = 0; i < count; ++i) {
             Address local;
             auto start = std::chrono::steady_clock::now();
@@ -201,7 +203,11 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
             result["routing"] = routing;
             result["duration_ms"] = duration;
             if (outcome.status == 200) { result["result"] = outcome.value; ++succeeded; }
-            else result["error"] = outcome.error;
+            else {
+                result["error"] = outcome.error;
+                if (first_error.empty()) first_error = outcome.error;
+                if (outcome.status == 400) ++invalid_param_count;
+            }
             try { if (store) store->recordCall(method, type, local, outcome.status == 200, duration, outcome.error); }
             catch (const std::exception&) { return reply(503, "{\"error\":\"history storage unavailable\"}"); }
             if (count == 1) return reply(outcome.status, json(result));
@@ -214,8 +220,17 @@ inline Response handle(const Request& req, const std::shared_ptr<database::Servi
         Json::Value summary(Json::objectValue);
         summary["ok"] = succeeded == count;
         summary["clientId"] = client_id;
+        summary["routing"] = routing;
         summary["count"] = count;
         summary["succeeded"] = succeeded;
+        summary["failed"] = count - succeeded;
+        summary["all_invalid_params"] = (succeeded < count && invalid_param_count == (count - succeeded));
+        if (succeeded < count) {
+            summary["error"] = succeeded > 0
+                ? ("批量调用部分失败：成功 " + std::to_string(succeeded) + "/" + std::to_string(count) +
+                   " 次，失败 " + std::to_string(count - succeeded) + " 次（示例异常: " + first_error + "）")
+                : (!first_error.empty() ? first_error : "批量调用全部失败");
+        }
         summary["calls"] = calls;
         summary["distribution"] = distribution;
         return reply(200, json(summary));

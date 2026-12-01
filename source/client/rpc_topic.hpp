@@ -12,17 +12,17 @@ namespace myrpc {
             TopicManager(const Requestor::ptr &requestor):_requestor(requestor){}
 
             // 主题创建——向中转服务端发送主题创建请求
-            bool topicCreate(const BaseConnection::ptr &conn, const std::string &topic_name){
-                return commonRequest(conn, topic_name, TopicOpType::TOPIC_CREATE);
+            bool topicCreate(const BaseConnection::ptr &conn, const std::string &topic_name, const std::string &actor = ""){
+                return commonRequest(conn, topic_name, TopicOpType::TOPIC_CREATE, "", actor);
             }
             // 主题删除——向中转服务端发送主题删除请求
-            bool topicRemove(const BaseConnection::ptr &conn, const std::string &topic_name){
-                return commonRequest(conn, topic_name, TopicOpType::TOPIC_REMOVE);
+            bool topicRemove(const BaseConnection::ptr &conn, const std::string &topic_name, const std::string &actor = ""){
+                return commonRequest(conn, topic_name, TopicOpType::TOPIC_REMOVE, "", actor);
             }
             // 主题订阅——向中转服务端发送主题订阅请求
-            bool topicSubscribe(const BaseConnection::ptr &conn, const std::string &topic_name, const SubCallBack &cb){
+            bool topicSubscribe(const BaseConnection::ptr &conn, const std::string &topic_name, const SubCallBack &cb, const std::string &actor = ""){
                 addSubCallBack(topic_name, cb);
-                bool ret = commonRequest(conn, topic_name, TopicOpType::TOPIC_SUBSCRIBE);
+                bool ret = commonRequest(conn, topic_name, TopicOpType::TOPIC_SUBSCRIBE, "", actor);
                 if (ret == false){
                     removeSubCallBack(topic_name);
                     return false;
@@ -30,13 +30,14 @@ namespace myrpc {
                 return true;
             }
             // 主题取消——向中转服务端发送主题取消订阅请求
-            bool topicCancel(const BaseConnection::ptr &conn, const std::string &topic_name){
+            bool topicCancel(const BaseConnection::ptr &conn, const std::string &topic_name, const std::string &actor = ""){
                 removeSubCallBack(topic_name);
-                return commonRequest(conn, topic_name, TopicOpType::TOPIC_CANCEL);
+                return commonRequest(conn, topic_name, TopicOpType::TOPIC_CANCEL, "", actor);
             }
             // 主题消息发布——向中转服务端发送主题消息发布请求
-            bool topicPublish(const BaseConnection::ptr &conn, const std::string &topic_name, const std::string &msg){
-                return commonRequest(conn, topic_name, TopicOpType::TOPIC_PUBLISH, msg);
+            bool topicPublish(const BaseConnection::ptr &conn, const std::string &topic_name, const std::string &msg,
+                              const std::string &actor = "", bool no_local = false){
+                return commonRequest(conn, topic_name, TopicOpType::TOPIC_PUBLISH, msg, actor, no_local);
             }
 
             // 收到订阅的主题发来的消息后的回调处理——注册到Dispatcher消息分发器中
@@ -59,7 +60,8 @@ namespace myrpc {
         private:
             // 根据不同的主题操作构建主题请求并发送
             bool commonRequest(const BaseConnection::ptr &conn, const std::string &topic_name,
-                               TopicOpType optype, const std::string &msg = "")
+                               TopicOpType optype, const std::string &msg = "",
+                               const std::string &actor = "", bool no_local = false)
             {
                 if (!conn) {
                     client_logger->ERROR("主题 '%s' 操作失败: 连接未建立!", topic_name.c_str());
@@ -70,8 +72,10 @@ namespace myrpc {
                 top_req->setMsgType(MsgType::REQ_TOPIC);
                 top_req->setTopicKey(topic_name);
                 top_req->setTopicOptype(optype);
+                if (!actor.empty()) top_req->setActor(actor);
                 if (optype == TopicOpType::TOPIC_PUBLISH){
                     top_req->setTopicMsg(msg);
+                    if (no_local) top_req->setNoLocal(true);
                 }
                 BaseMessage::ptr msg_req;
                 bool ret = _requestor->send(conn, top_req, msg_req);

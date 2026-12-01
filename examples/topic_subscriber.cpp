@@ -120,7 +120,7 @@ private:
                             g_messages.push_front({++g_next_msg_id, topic, msg, getCurrentTimestamp()});
                             if (g_messages.size() > 200) g_messages.pop_back();
                             g_received_count++;
-                        });
+                        }, name_);
                     if (success) {
                         std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
                         g_subscriptions.insert(topic);
@@ -139,7 +139,7 @@ private:
                 } else {
                     std::string topic = body["topic"].asString();
                     auto conn = client_->connection();
-                    bool ok = conn && topic_mgr_->topicCancel(conn, topic);
+                    bool ok = conn && topic_mgr_->topicCancel(conn, topic, name_);
                     {
                         std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
                         g_subscriptions.erase(topic);
@@ -187,7 +187,7 @@ private:
                 } else {
                     std::string topic = body["topic"].asString();
                     auto conn = client_->connection();
-                    bool success = conn && topic_mgr_->topicCreate(conn, topic);
+                    bool success = conn && topic_mgr_->topicCreate(conn, topic, name_);
                     Json::Value result(Json::objectValue);
                     result["success"] = success;
                     result["topic"] = topic;
@@ -202,8 +202,9 @@ private:
                 } else {
                     std::string topic = body["topic"].asString();
                     std::string message = body["message"].asString();
+                    bool no_local = body.get("no_local", false).asBool();
                     auto conn = client_->connection();
-                    bool success = conn && topic_mgr_->topicPublish(conn, topic, message);
+                    bool success = conn && topic_mgr_->topicPublish(conn, topic, message, name_, no_local);
                     Json::Value result(Json::objectValue);
                     result["success"] = success;
                     result["topic"] = topic;
@@ -218,7 +219,7 @@ private:
                 } else {
                     std::string topic = body["topic"].asString();
                     auto conn = client_->connection();
-                    bool success = conn && topic_mgr_->topicRemove(conn, topic);
+                    bool success = conn && topic_mgr_->topicRemove(conn, topic, name_);
                     if (success) {
                         std::lock_guard<std::mutex> lock(g_subscriptions_mutex);
                         g_subscriptions.erase(topic);

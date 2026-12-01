@@ -37,8 +37,8 @@ defineProps({
 
 <style scoped>
 .topo-card {
-  min-width: 11.75rem;
-  max-width: 14rem;
+  min-width: 12.25rem;
+  max-width: 14.25rem;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: 8px;

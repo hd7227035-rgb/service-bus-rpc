@@ -171,39 +171,50 @@ function ttlRemainingText(row) {
       </div>
     </section>
 
-    <!-- 节点池动态上下线控制台 -->
+    <!-- 节点池动态上下线控制台（融合运行期 QPS/Avg/P99 与慢节点/故障状态） -->
     <section v-if="nodes.length" class="panel" aria-labelledby="pool-heading">
       <div class="panel-header">
         <div>
           <h2 id="pool-heading" class="panel-title">服务节点池动态扩缩容管理</h2>
-          <p class="panel-sub">界面一键上下线 · 与终端 scripts/node_ctl.sh 实时同步</p>
+          <p class="panel-sub">界面一键启停服务提供端 · 实时聚合慢节点/故障注入状态、60s 吞吐、Avg / P99 与终端 scripts/node_ctl.sh 同步</p>
         </div>
-        <span class="mono sync-pill">外部节点连 :8081 自动纳入</span>
+        <span class="mono sync-pill">共 {{ nodes.length }} 台 · 外部节点连 :8081 自动纳入</span>
       </div>
-      <el-table :data="nodes" size="small" stripe>
-        <el-table-column label="节点地址" width="160" class-name="mono tabular">
+      <el-table class="node-pool-table" :data="nodes" size="small" max-height="310" stripe>
+        <el-table-column label="节点地址" width="130" class-name="mono tabular">
           <template #default="{ row }"><strong>{{ row.host }}:{{ row.port }}</strong></template>
         </el-table-column>
-        <el-table-column prop="label" label="节点角色" min-width="180" />
-        <el-table-column label="状态" width="120">
+        <el-table-column prop="label" label="节点角色" min-width="146" show-overflow-tooltip />
+        <el-table-column label="运行与故障状态" width="132">
           <template #default="{ row }">
-            <span class="status-pill" :class="row.online ? 'pill-ok' : 'pill-idle'">
-              {{ row.online ? '● 在线运行' : '○ 备用离线' }}
+            <span
+              class="status-pill tabular"
+              :class="!row.online ? 'pill-idle' : row.fault_mode === 'failing' ? 'pill-err' : row.fault_mode === 'slow' ? 'pill-warn' : 'pill-ok'"
+            >
+              {{ !row.online
+                ? '○ 备用离线'
+                : row.fault_mode === 'failing'
+                  ? `✕ 故障 ${row.fail_rate}%`
+                  : row.fault_mode === 'slow'
+                    ? `▲ 慢 +${row.delay_ms}ms`
+                    : '● 在线正常' }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="承载方法数" width="108" class-name="tabular">
+        <el-table-column label="方法" width="56" class-name="tabular">
           <template #default="{ row }">{{ row.online ? `${row.method_count} 个` : '-' }}</template>
         </el-table-column>
-        <el-table-column label="60s QPS / 均耗" width="148" class-name="tabular">
+        <el-table-column label="60s QPS · Avg / P99" min-width="156" class-name="tabular">
           <template #default="{ row }">
-            {{ row.online ? `${(row.qps_60s || 0).toFixed(1)} / ${(row.avg_ms || 0).toFixed(2)}ms` : '-' }}
+            {{ row.online
+              ? `${(row.qps_60s || 0).toFixed(1)} · ${(row.avg_ms || 0).toFixed(2)} / ${(row.p99_ms || 0).toFixed(2)}ms`
+              : '-' }}
           </template>
         </el-table-column>
-        <el-table-column label="PID" width="84" class-name="mono tabular">
+        <el-table-column label="PID" width="62" class-name="mono tabular">
           <template #default="{ row }">{{ row.pid || '-' }}</template>
         </el-table-column>
-        <el-table-column label="动态操作" width="130">
+        <el-table-column label="动态操作" width="84">
           <template #default="{ row }">
             <el-button
               v-if="row.managed"
@@ -213,9 +224,9 @@ function ttlRemainingText(row) {
               :loading="nodeBusyPort === row.port"
               @click="toggleNode(row)"
             >
-              {{ row.online ? '下线节点' : '上线节点' }}
+              {{ row.online ? '下线' : '上线' }}
             </el-button>
-            <span v-else class="status-pill pill-warn">外部进程</span>
+            <span v-else class="status-pill pill-warn">外部</span>
           </template>
         </el-table-column>
       </el-table>
@@ -228,9 +239,12 @@ function ttlRemainingText(row) {
           <h2 id="discovery-heading" class="panel-title">实时服务发现集群视图（按方法聚合）</h2>
           <p class="panel-sub">展示当前注册中心内存路由表中的可用服务契约与实例副本</p>
         </div>
-        <span v-if="updated" class="sync-pill mono">每 3 秒自动同步 · {{ updated }}</span>
+        <div class="page-actions">
+          <span class="status-pill pill-accent tabular">共 {{ groupedMethods.length }} 个方法</span>
+          <span v-if="updated" class="sync-pill mono">每 3 秒自动同步 · {{ updated }}</span>
+        </div>
       </div>
-      <el-table :data="groupedMethods" stripe empty-text="暂无在线可发现服务，请点击上方按钮上线服务节点">
+      <el-table :data="groupedMethods" max-height="310" stripe empty-text="暂无在线可发现服务，请点击上方按钮上线服务提供端">
         <el-table-column prop="method" label="服务方法名" width="210">
           <template #default="{ row }">
             <span class="mono method-name">{{ row.method }}</span>
@@ -241,7 +255,7 @@ function ttlRemainingText(row) {
             <span class="status-pill pill-accent tabular">{{ row.count }} 副本</span>
           </template>
         </el-table-column>
-        <el-table-column label="在线提供者节点地址" min-width="260">
+        <el-table-column label="在线服务提供端节点地址" min-width="260">
           <template #default="{ row }">
             <div class="provider-list">
               <span v-for="host in row.hosts" :key="host" class="status-pill pill-ok mono tabular">
@@ -360,6 +374,22 @@ function ttlRemainingText(row) {
 .method-name {
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.node-pool-table :deep(.el-table__cell > .cell) {
+  padding-inline: 0.3125rem;
+  font-size: 0.8125rem;
+}
+
+.node-pool-table :deep(th.el-table__cell > .cell) {
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.node-pool-table :deep(.status-pill) {
+  white-space: nowrap;
+  font-size: 0.75rem;
+  padding: 0.125rem 0.4375rem;
 }
 
 .provider-list {

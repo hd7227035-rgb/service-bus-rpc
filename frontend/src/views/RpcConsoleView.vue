@@ -6,9 +6,9 @@ import EChartBox from '../components/EChartBox.vue'
 
 const methods = ref([])
 const consumers = ref([
-  { id: 'gateway-console', label: '控制台调试端', total_calls: 0 },
-  { id: 'order-consumer', label: '订单业务消费端', total_calls: 0 },
-  { id: 'bench-runner', label: '高并发压测引擎', total_calls: 0 }
+  { id: 'gateway-console', label: '控制台调用端', total_calls: 0 },
+  { id: 'order-consumer', label: '订单业务调用端', total_calls: 0 },
+  { id: 'bench-runner', label: '压测引擎调用端', total_calls: 0 }
 ])
 const records = ref([])
 const historySource = ref('not_configured')
@@ -27,6 +27,15 @@ const selectedMeta = computed(() => methods.value.find(m => m.method === method.
 const activeConsumerLabel = computed(() => {
   const id = output.value?.clientId || clientId.value
   return consumers.value.find(c => c.id === id)?.label || id
+})
+const isBatchPartialFail = computed(() =>
+  Boolean(output.value && !output.value.ok && output.value.calls && Number(output.value.succeeded || 0) > 0)
+)
+const isParamError = computed(() => {
+  if (!output.value || output.value.ok) return false
+  if (output.value.localSyntaxError || output.value.all_invalid_params) return true
+  const err = String(output.value.error || '')
+  return err.includes('RCODE_INVALID_PARAMS') || err.includes('参数校验失败') || err.includes('参数格式错误') || err.includes('invalid method, parameters')
 })
 
 function fillPreset(name) {
@@ -79,7 +88,13 @@ async function invoke() {
       throw new Error('JSON 参数顶层必须是对象 {}')
     }
   } catch (e) {
-    output.value = { ok: false, error: `参数格式错误：${e.message}` }
+    output.value = {
+      ok: false,
+      clientId: clientId.value,
+      routing: routing.value,
+      localSyntaxError: true,
+      error: `本地 JSON 语法有误（未向服务端发起远程 RPC 请求）：${e.message}`
+    }
     return
   }
   if (!method.value) {
@@ -96,10 +111,10 @@ async function invoke() {
       routing: routing.value,
       count: Number(count.value)
     })
-    await refresh()
   } catch (e) {
-    output.value = e.data || { ok: false, error: e.message }
+    output.value = e.data || { ok: false, clientId: clientId.value, routing: routing.value, error: e.message }
   } finally {
+    await refresh()
     busy.value = false
   }
 }
@@ -149,7 +164,7 @@ const distributionOption = computed(() => {
     <header class="page-header">
       <div>
         <h1 class="page-title">RPC 调用调试台</h1>
-        <p class="page-subtitle">支持多消费者实例独立选路调用、自动读取方法 Schema、Sync / Future / Callback 三范式与负载均衡分布观察。</p>
+        <p class="page-subtitle">支持多服务调用端独立选路调用、自动读取方法 Schema、Sync / Future / Callback 三范式与负载均衡分布观察。</p>
       </div>
       <div class="page-actions">
         <el-button @click="refresh">刷新服务列表</el-button>
@@ -164,7 +179,7 @@ const distributionOption = computed(() => {
         <div class="panel-header">
           <div>
             <h2 id="rpc-req-heading" class="panel-title">构造 RPC 请求</h2>
-            <p class="panel-sub">多消费者独立连接池 · 零硬编码动态服务发现</p>
+            <p class="panel-sub">多服务调用端独立连接池 · 零硬编码动态服务发现</p>
           </div>
           <el-button v-if="method" size="small" link type="primary" @click="fillPreset(method)">
             按 Schema 生成参数
@@ -173,7 +188,7 @@ const distributionOption = computed(() => {
 
         <div class="panel-body">
           <el-form label-position="top" @submit.prevent="invoke">
-            <el-form-item label="发起调用的消费端（多对多独立客户端实例）">
+            <el-form-item label="发起调用的服务调用端（多对多独立客户端实例）">
               <el-select v-model="clientId" style="width: 100%;">
                 <el-option
                   v-for="c in consumers"
@@ -245,23 +260,45 @@ const distributionOption = computed(() => {
             <h2 id="rpc-res-heading" class="panel-title">调用响应结果</h2>
             <p class="panel-sub">展示发起端、响应节点、端到端耗时及流量分发详情</p>
           </div>
-          <span v-if="output" class="status-pill" :class="output.ok ? 'pill-ok' : 'pill-err'">
-            {{ output.ok ? '● 调用成功' : '✕ 调用失败' }}
+          <span
+            v-if="output"
+            class="status-pill"
+            :class="output.ok ? 'pill-ok' : isBatchPartialFail ? 'pill-warn' : 'pill-err'"
+          >
+            {{ output.ok ? '● 调用成功' : isBatchPartialFail ? `▲ 部分节点异常 (${output.succeeded}/${output.count})` : '✕ 调用失败' }}
           </span>
         </div>
 
         <div class="panel-body">
-          <el-empty v-if="!output" description="选择消费端与方法并点击「发起 RPC 远程调用」查看真实返回结果" />
+          <el-empty v-if="!output" description="选择服务调用端与方法并点击「发起 RPC 远程调用」查看真实返回结果" />
 
           <template v-else>
+            <el-alert
+              v-if="!output.ok"
+              :title="output.error || 'RPC 调用失败'"
+              :type="isBatchPartialFail && !isParamError ? 'warning' : 'error'"
+              show-icon
+              :closable="false"
+              style="margin-block-end: 0.875rem;"
+            >
+              <template #default>
+                <div v-if="isParamError && method" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.25rem; flex-wrap: wrap;">
+                  <span>请对照左侧参数契约检查 JSON 字段名、引号与数据类型</span>
+                  <el-button size="small" type="primary" link @click="fillPreset(method)">恢复示例参数</el-button>
+                </div>
+                <div v-else style="margin-top: 0.25rem;">
+                  <span>请求参数有效，异常来自服务提供端（故障注入、节点下线或请求超时），可查看下方单次明细或节点健康状态。</span>
+                </div>
+              </template>
+            </el-alert>
             <!-- 四格摘要指标带 -->
             <div class="res-strip" aria-label="调用响应摘要">
               <div class="res-cell">
-                <span class="res-label">发起消费端</span>
+                <span class="res-label">发起调用端</span>
                 <span class="res-value" :title="activeConsumerLabel">{{ activeConsumerLabel }}</span>
               </div>
               <div class="res-cell">
-                <span class="res-label">{{ output.calls ? '总调用次数' : '响应节点' }}</span>
+                <span class="res-label">{{ output.calls ? '总调用次数' : '响应服务提供端' }}</span>
                 <span class="res-value mono tabular">
                   {{ output.calls ? output.count : (output.host ? `${output.host}:${output.port}` : '未选定') }}
                 </span>
@@ -291,9 +328,9 @@ const distributionOption = computed(() => {
                 <el-table-column label="响应节点" min-width="140" class-name="mono tabular">
                   <template #default="{ row }">{{ row.host ? `${row.host}:${row.port}` : '未选定' }}</template>
                 </el-table-column>
-                <el-table-column label="状态" width="90">
+                <el-table-column label="状态" width="96">
                   <template #default="{ row }">
-                    <span class="status-pill" :class="row.ok ? 'pill-ok' : 'pill-err'">
+                    <span class="status-pill" :class="row.ok ? 'pill-ok' : 'pill-err'" :title="row.error || ''">
                       {{ row.ok ? '● 成功' : '✕ 失败' }}
                     </span>
                   </template>

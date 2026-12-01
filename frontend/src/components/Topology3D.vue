@@ -34,45 +34,46 @@ const pointerNdc = new THREE.Vector2()
 function makeLabelSprite(title, subtitle, accentColor, dimmed = false, selected = false) {
   const canvas = document.createElement('canvas')
   const dpr = 2
-  const w = 264
-  const h = 76
+  const w = 216
+  const h = 64
   canvas.width = w * dpr
   canvas.height = h * dpr
   const ctx = canvas.getContext('2d')
   ctx.scale(dpr, dpr)
 
-  const r = 10
-  ctx.fillStyle = dimmed ? 'rgba(245, 247, 251, 0.72)' : 'rgba(255, 255, 255, 0.97)'
+  const r = 9
+  ctx.fillStyle = dimmed ? 'rgba(245, 247, 251, 0.72)' : 'rgba(255, 255, 255, 0.96)'
   ctx.strokeStyle = selected ? '#0b57d0' : accentColor
-  ctx.lineWidth = selected ? 3.2 : (dimmed ? 1.2 : 2.0)
+  ctx.lineWidth = selected ? 3.0 : (dimmed ? 1.2 : 1.8)
   ctx.beginPath()
-  ctx.roundRect(4, 4, w - 8, h - 8, r)
+  ctx.roundRect(3, 3, w - 6, h - 6, r)
   ctx.fill()
   ctx.stroke()
 
   ctx.fillStyle = selected ? '#0b57d0' : accentColor
   ctx.beginPath()
-  ctx.roundRect(4, 4, 6, h - 8, [r, 0, 0, r])
+  ctx.roundRect(3, 3, 5, h - 6, [r, 0, 0, r])
   ctx.fill()
 
   ctx.fillStyle = dimmed ? '#8e96a4' : '#1a1c1e'
-  ctx.font = '600 15px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
-  ctx.fillText(title, 18, 32)
+  ctx.font = '600 13.5px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+  ctx.fillText(title, 14, 27, w - 24)
 
   ctx.fillStyle = dimmed ? '#9aa0a6' : '#444746'
-  ctx.font = '12.5px ui-monospace, Menlo, Consolas, monospace'
-  ctx.fillText(subtitle, 18, 55)
+  ctx.font = '11.5px ui-monospace, Menlo, Consolas, monospace'
+  ctx.fillText(subtitle, 14, 47, w - 24)
 
   const tex = new THREE.CanvasTexture(canvas)
   tex.needsUpdate = true
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
-    opacity: dimmed ? 0.35 : 1.0,
-    depthTest: false
+    opacity: dimmed ? 0.32 : 1.0,
+    depthTest: true
   })
   const sprite = new THREE.Sprite(mat)
-  sprite.scale.set(3.45, 1.0, 1)
+  sprite.scale.set(2.15, 0.64, 1)
+  sprite.renderOrder = 2
   return sprite
 }
 
@@ -107,7 +108,7 @@ function addNodeMesh(id, pos, colorHex, radius, title, subtitle, offline = false
   }
 
   const label = makeLabelSprite(title, subtitle, `#${colorHex.toString(16).padStart(6, '0')}`, dimmed, selected)
-  label.position.set(pos.x, pos.y + radius + 0.85, pos.z)
+  label.position.set(pos.x, pos.y + radius + 0.68, pos.z)
   graphGroup.add(label)
 }
 
@@ -169,20 +170,20 @@ function rebuildGraph() {
   const consumerList = props.consumers?.length
     ? props.consumers
     : [
-        { id: 'gateway-console', label: '控制台调试端', total_calls: 0, targets: [] },
-        { id: 'order-consumer', label: '订单业务消费端', total_calls: 0, targets: [] },
-        { id: 'bench-runner', label: '高并发压测引擎', total_calls: 0, targets: [] }
+        { id: 'gateway-console', label: '控制台调用端', total_calls: 0, targets: [] },
+        { id: 'order-consumer', label: '订单业务调用端', total_calls: 0, targets: [] },
+        { id: 'bench-runner', label: '压测引擎调用端', total_calls: 0, targets: [] }
       ]
 
   const visibleNodes = props.nodes.filter(n => props.showStandby || n.online)
   const tsOnline = Boolean(props.topicServer?.online)
   const tclients = props.topicClients || []
 
-  // 上层控制平面 (y = +4.4)
+  // 上层双枢纽中心（拉开左右域间距）
   const registryId = 'registry'
   const topicId = 'topic-server'
-  const registryPos = new THREE.Vector3(-1.8, 4.4, 0)
-  const topicPos = new THREE.Vector3(5.6, 4.4, 0)
+  const registryPos = new THREE.Vector3(-2.6, 5.8, -1.8)
+  const topicPos = new THREE.Vector3(10.0, 4.8, 0)
 
   // 计算哪些节点和选中节点存在直连/控制关系（用于点击聚焦淡化无关节点）
   const activeEdges = [] // { from, to, color, opts }
@@ -193,7 +194,7 @@ function rebuildGraph() {
   const rpcIds = visibleNodes.map(n => `rpc-${n.port}`)
   const subIds = tclients.map(c => `sub-${c.port}`)
 
-  // 预计算空间坐标：下层数据面 (y = -1.6 附近)
+  // 外周放射状空间排布：增大双环半径与层差，消除 8 节点标签重叠
   const posMap = {
     [registryId]: registryPos,
     [topicId]: topicPos
@@ -201,27 +202,30 @@ function rebuildGraph() {
 
   consumerList.forEach((c, idx) => {
     const span = Math.max(1, consumerList.length - 1)
-    const z = consumerList.length === 1 ? 0 : (idx / span - 0.5) * 6.8
-    posMap[`consumer-${c.id}`] = new THREE.Vector3(-7.4, -1.5, z)
+    const z = consumerList.length === 1 ? 0 : (idx / span - 0.5) * 11.4
+    posMap[`consumer-${c.id}`] = new THREE.Vector3(-10.8, -1.2, z)
   })
 
   const rpcCount = visibleNodes.length
-  const radius = Math.max(4.4, Math.min(6.4, rpcCount * 0.82))
+  const totalRows = Math.max(1, Math.ceil(rpcCount / 2))
   visibleNodes.forEach((n, idx) => {
-    const angle = rpcCount === 1
+    const tier = rpcCount <= 4 ? 0 : (idx % 2)
+    const rowIdx = rpcCount <= 4 ? idx : Math.floor(idx / 2)
+    const rowSpan = rpcCount <= 4 ? Math.max(1, rpcCount - 1) : Math.max(1, totalRows - 1)
+    const angle = (rpcCount <= 1 || rowSpan === 0)
       ? 0
-      : (-Math.PI * 0.42) + (idx / Math.max(1, rpcCount - 1)) * (Math.PI * 0.84)
-    const x = -0.2 + Math.cos(angle) * radius * 0.72
-    const z = Math.sin(angle) * radius * 0.92
-    // 相邻节点高度交替错开，彻底消除默认视角标签遮挡
-    const y = (idx % 2 === 0) ? -1.9 : -0.75
+      : (-Math.PI * 0.44) + (rowIdx / rowSpan) * (Math.PI * 0.88)
+    const tierRadius = tier === 0 ? 5.8 : 10.6
+    const x = -4.2 + Math.cos(angle) * tierRadius * 0.94
+    const z = Math.sin(angle) * tierRadius * 1.24
+    const y = tier === 0 ? -2.3 : 0.75
     posMap[`rpc-${n.port}`] = new THREE.Vector3(x, y, z)
   })
 
   tclients.forEach((c, idx) => {
     const span = Math.max(1, tclients.length - 1)
-    const z = tclients.length === 1 ? 0 : (idx / span - 0.5) * 6.0
-    posMap[`sub-${c.port}`] = new THREE.Vector3(7.6, -1.6, z)
+    const z = tclients.length === 1 ? 0 : (idx / span - 0.5) * 10.4
+    posMap[`sub-${c.port}`] = new THREE.Vector3(14.8, -1.4, z)
   })
 
   // 收集控制面边
@@ -376,8 +380,8 @@ function rebuildGraph() {
 
 function resetCamera() {
   if (!camera || !controls) return
-  camera.position.set(0.6, 8.2, 22.8)
-  controls.target.set(0.2, 0.4, 0)
+  camera.position.set(1.5, 11.8, 27.5)
+  controls.target.set(1.5, 0.2, 0)
   controls.update()
 }
 
@@ -415,7 +419,7 @@ function initScene() {
   scene.background = new THREE.Color(0xf8fafd)
 
   camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200)
-  camera.position.set(0.6, 8.2, 22.8)
+  camera.position.set(1.5, 11.8, 27.5)
 
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
@@ -427,9 +431,9 @@ function initScene() {
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.dampingFactor = 0.06
-  controls.target.set(0.2, 0.4, 0)
+  controls.target.set(1.5, 0.2, 0)
   controls.minDistance = 8
-  controls.maxDistance = 42
+  controls.maxDistance = 52
   controls.autoRotate = autoRotate.value
   controls.autoRotateSpeed = 0.6
 
@@ -438,7 +442,7 @@ function initScene() {
   dirLight.position.set(10, 18, 12)
   scene.add(dirLight)
 
-  const grid = new THREE.GridHelper(30, 30, 0xc2cad6, 0xe8ecf2)
+  const grid = new THREE.GridHelper(40, 40, 0xc2cad6, 0xe8ecf2)
   grid.position.y = -3.4
   scene.add(grid)
 

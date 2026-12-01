@@ -57,9 +57,9 @@ public:
 
     static const std::vector<ConsumerProfile>& profiles() {
         static const std::vector<ConsumerProfile> list = {
-            {"gateway-console", "控制台调试端", "debug"},
-            {"order-consumer", "订单业务消费端", "service"},
-            {"bench-runner", "高并发压测引擎", "benchmark"}
+            {"gateway-console", "控制台调用端", "debug"},
+            {"order-consumer", "订单业务调用端", "service"},
+            {"bench-runner", "压测引擎调用端", "benchmark"}
         };
         return list;
     }
@@ -175,7 +175,7 @@ public:
                 targets.emplace_back(p.id, client(p.id));
             }
         }
-        Json::Value rows(Json::arrayValue);
+        std::vector<Json::Value> row_list;
         for (const auto& [cid, cli] : targets) {
             auto fb = cli->feedbackSnapshot();
             for (const auto& [method, items] : fb) {
@@ -195,7 +195,7 @@ public:
                     row["success_calls"] = Json::UInt64(item.success_calls);
                     row["last_feedback_age_ms"] = Json::Int64(item.last_feedback_age_ms);
                     row["state"] = state_str;
-                    rows.append(row);
+                    row_list.push_back(row);
                     if (persist_snapshot && store_ && item.total_calls > 0) {
                         store_->recordRoutingFeedback(
                             method, item.host, item.avg_latency_ms, item.failure_rate,
@@ -205,6 +205,17 @@ public:
                 }
             }
         }
+        std::stable_sort(row_list.begin(), row_list.end(), [](const Json::Value& a, const Json::Value& b) {
+            const int64_t age_a = a["last_feedback_age_ms"].asInt64();
+            const int64_t age_b = b["last_feedback_age_ms"].asInt64();
+            const bool has_a = age_a >= 0;
+            const bool has_b = age_b >= 0;
+            if (has_a != has_b) return has_a;
+            if (has_a && age_a != age_b) return age_a < age_b;
+            return false;
+        });
+        Json::Value rows(Json::arrayValue);
+        for (const auto& r : row_list) rows.append(r);
         return rows;
     }
 
@@ -215,7 +226,7 @@ public:
                bool reset_before_run, std::string& error_out,
                const std::string& client_id = "bench-runner") {
         if (!client_id.empty() && !isKnownConsumer(client_id)) {
-            error_out = "无效的消费者客户端标识";
+            error_out = "无效的服务调用端标识";
             return false;
         }
         const std::string active_client = client_id.empty() ? "bench-runner" : client_id;

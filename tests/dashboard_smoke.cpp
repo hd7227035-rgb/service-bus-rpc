@@ -117,6 +117,18 @@ int main() {
         }
     }
 
+    // 验证参数校验错误（count_as_node_failure=false）仅释放并发槽位，不惩罚健康节点
+    myrpc::client::MethodHost param_guard({fast});
+    auto picked = param_guard.beginCall(myrpc::client::RoutingStrategy::Adaptive);
+    assert(picked == fast);
+    param_guard.recordFeedback(fast, 0.4, false, true, false);
+    for (const auto& item : param_guard.feedbackSnapshot()) {
+        assert(item.state == myrpc::client::NodeHealthState::Healthy);
+        assert(item.consecutive_failures == 0);
+        assert(item.failure_rate == 0.0);
+        assert(item.inflight == 0);
+    }
+
     // 验证多消费者 MultiRpcInvoker 与新增 API (/api/overview, /api/consumers, /api/benchmark/history, /api/topics/:t/messages)
     Request overview{http::verb::get, "/api/overview", 11};
     auto ov_res = handle(overview, store, live, "");
@@ -143,6 +155,22 @@ int main() {
     assert(m_res.result_int() == 200 && captured_cid == "order-consumer");
     post.body() = R"({"clientId":"unknown-cli","method":"add","params":{},"callType":"sync"})";
     assert(handle(post, store, live, "", {}, {}, nullptr, nullptr, multi).result_int() == 400);
+
+    // 验证批量调用部分节点失败时返回明确汇总 error 且 all_invalid_params=false
+    int seq = 0;
+    MultiRpcInvoker mixed = [&seq](const std::string&, const std::string&, const Json::Value&,
+                                   const std::string&, myrpc::Address& addr, myrpc::client::RoutingStrategy) {
+        addr = {"127.0.0.1", (++seq % 2 == 0) ? 8085 : 8083};
+        if (seq % 2 == 0) return RpcResult{502, "服务提供端故障 (RCODE_INTERNAL_ERROR)", Json::Value()};
+        return RpcResult{200, "", Json::Value(10)};
+    };
+    post.body() = R"({"clientId":"gateway-console","method":"add","params":{"a":1,"b":2},"callType":"future","count":4})";
+    auto mix_res = handle(post, store, live, "", {}, {}, nullptr, nullptr, mixed);
+    assert(mix_res.result_int() == 200);
+    assert(mix_res.body().find("\"succeeded\":2") != std::string::npos);
+    assert(mix_res.body().find("\"failed\":2") != std::string::npos);
+    assert(mix_res.body().find("\"all_invalid_params\":false") != std::string::npos);
+    assert(mix_res.body().find("RCODE_INTERNAL_ERROR") != std::string::npos);
 
     std::cout << "adaptive routing & extended dashboard smoke passed\n";
 }

@@ -116,8 +116,9 @@ namespace myrpc {
                            RoutingStrategy strategy = RoutingStrategy::RoundRobin){
                 return _discoverer->beginCall(_client->connection(), method, host, strategy);
             }
-            void recordFeedback(const std::string &method, const Address &host, double latency_ms, bool success){
-                _discoverer->recordFeedback(method, host, latency_ms, success);
+            void recordFeedback(const std::string &method, const Address &host, double latency_ms,
+                                bool success, bool decrement_inflight = true, bool count_as_node_failure = true){
+                _discoverer->recordFeedback(method, host, latency_ms, success, decrement_inflight, count_as_node_failure);
             }
             std::map<std::string, std::vector<HostFeedback>> feedbackSnapshot(){
                 return _discoverer->feedbackSnapshot();
@@ -166,29 +167,38 @@ namespace myrpc {
             }
             bool call(const std::string &method, const Json::Value &params,
                       Json::Value &result, Address &selected,
-                      RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                      RoutingStrategy strategy = RoutingStrategy::RoundRobin,
+                      RCode *out_rcode = nullptr){
+                auto set_code = [out_rcode](RCode code) {
+                    if (out_rcode) *out_rcode = code;
+                };
                 auto started = std::chrono::steady_clock::now();
                 bool has_host = false;
                 BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy, true, &has_host);
-                auto finish_feedback = [&](bool ok){
+                auto finish_feedback = [&](bool ok, RCode code){
                     if (_enablediscovery && has_host) {
                         double elapsed_ms = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - started).count();
-                        _discovery_client->recordFeedback(method, selected, elapsed_ms, ok);
+                        const bool count_failure = ok || (code != RCode::RCODE_INVALID_PARAMS);
+                        _discovery_client->recordFeedback(method, selected, elapsed_ms, ok, true, count_failure);
                     }
                 };
                 if (rpc_client.get() == nullptr){
-                    finish_feedback(false);
+                    set_code(RCode::RCODE_NOT_FOUND_SERVICE);
+                    finish_feedback(false, RCode::RCODE_NOT_FOUND_SERVICE);
                     return false;
                 }
                 auto conn = rpc_client->connection();
                 if(!conn){
                     client_logger->ERROR("连接无效,调用失败");
-                    finish_feedback(false);
+                    set_code(RCode::RCODE_DISCONNECTED);
+                    finish_feedback(false, RCode::RCODE_DISCONNECTED);
                     return false;
                 }
-                bool ok = _caller->call(conn, method, params, result);
-                finish_feedback(ok);
+                RCode rcode = RCode::RCODE_INTERNAL_ERROR;
+                bool ok = _caller->call(conn, method, params, result, &rcode);
+                set_code(rcode);
+                finish_feedback(ok, rcode);
                 return ok;
             }
             bool call(const std::string &method, const Json::Value &params, RpcCaller::JsonRspFuture &result){
@@ -214,15 +224,16 @@ namespace myrpc {
                 auto prom = std::make_shared<std::promise<Json::Value>>();
                 result = prom->get_future();
                 auto discovery = _enablediscovery ? _discovery_client : nullptr;
-                bool sent = _caller->callWithStatus(conn, method, params,
-                    [prom, discovery, has_host, method, selected, started](bool ok, const Json::Value &val) {
+                bool sent = _caller->callWithRCodeStatus(conn, method, params,
+                    [prom, discovery, has_host, method, selected, started](bool ok, RCode code, const Json::Value &val) {
                         if (discovery && has_host) {
                             double elapsed_ms = std::chrono::duration<double, std::milli>(
                                 std::chrono::steady_clock::now() - started).count();
-                            discovery->recordFeedback(method, selected, elapsed_ms, ok);
+                            const bool count_failure = ok || (code != RCode::RCODE_INVALID_PARAMS);
+                            discovery->recordFeedback(method, selected, elapsed_ms, ok, true, count_failure);
                         }
                         if (ok) prom->set_value(val);
-                        else prom->set_exception(std::make_exception_ptr(std::runtime_error("RPC 调用失败")));
+                        else prom->set_exception(std::make_exception_ptr(std::runtime_error(errReason(code))));
                     });
                 if (!sent && discovery && has_host) {
                     discovery->recordFeedback(method, selected, 0.0, false);
@@ -236,6 +247,14 @@ namespace myrpc {
             bool call(const std::string &method, const Json::Value &params,
                       const RpcCaller::JsonRspCallBack &user_cb, Address &selected,
                       RoutingStrategy strategy = RoutingStrategy::RoundRobin){
+                return callWithDetail(method, params,
+                    [user_cb](bool ok, RCode, const Json::Value &val) {
+                        user_cb(ok ? val : Json::Value());
+                    }, selected, strategy);
+            }
+            bool callWithDetail(const std::string &method, const Json::Value &params,
+                                const RpcCaller::JsonRCodeStatusCallBack &user_cb, Address &selected,
+                                RoutingStrategy strategy = RoutingStrategy::RoundRobin){
                 auto started = std::chrono::steady_clock::now();
                 bool has_host = false;
                 BaseClient::ptr rpc_client = getRpcClient(method, &selected, strategy, true, &has_host);
@@ -250,14 +269,15 @@ namespace myrpc {
                     return false;
                 }
                 auto discovery = _enablediscovery ? _discovery_client : nullptr;
-                bool sent = _caller->callWithStatus(conn, method, params,
-                    [user_cb, discovery, has_host, method, selected, started](bool ok, const Json::Value &val) {
+                bool sent = _caller->callWithRCodeStatus(conn, method, params,
+                    [user_cb, discovery, has_host, method, selected, started](bool ok, RCode code, const Json::Value &val) {
                         if (discovery && has_host) {
                             double elapsed_ms = std::chrono::duration<double, std::milli>(
                                 std::chrono::steady_clock::now() - started).count();
-                            discovery->recordFeedback(method, selected, elapsed_ms, ok);
+                            const bool count_failure = ok || (code != RCode::RCODE_INVALID_PARAMS);
+                            discovery->recordFeedback(method, selected, elapsed_ms, ok, true, count_failure);
                         }
-                        user_cb(ok ? val : Json::Value());
+                        user_cb(ok, code, ok ? val : Json::Value());
                     });
                 if (!sent && discovery && has_host) {
                     discovery->recordFeedback(method, selected, 0.0, false);
@@ -396,21 +416,22 @@ namespace myrpc {
                 _topic_client->connect();
             }
             // 向外——用户提供的主题操作接口
-            bool topicCreate(const std::string &topic_name){
-                return _topic_manager->topicCreate(_topic_client->connection(), topic_name);
+            bool topicCreate(const std::string &topic_name, const std::string &actor = ""){
+                return _topic_manager->topicCreate(_topic_client->connection(), topic_name, actor);
             }
-            bool topicRemove(const std::string &topic_name){
-                return _topic_manager->topicRemove(_topic_client->connection(), topic_name);
+            bool topicRemove(const std::string &topic_name, const std::string &actor = ""){
+                return _topic_manager->topicRemove(_topic_client->connection(), topic_name, actor);
             }
-            bool topicSubscribe(const std::string &topic_name, const TopicManager::SubCallBack &cb){
+            bool topicSubscribe(const std::string &topic_name, const TopicManager::SubCallBack &cb, const std::string &actor = ""){
                 BaseConnection::ptr conn = _topic_client->connection();
-                return _topic_manager->topicSubscribe(conn, topic_name, cb);
+                return _topic_manager->topicSubscribe(conn, topic_name, cb, actor);
             }
-            bool topicCancel(const std::string &topic_name){
-                return _topic_manager->topicCancel(_topic_client->connection(), topic_name);
+            bool topicCancel(const std::string &topic_name, const std::string &actor = ""){
+                return _topic_manager->topicCancel(_topic_client->connection(), topic_name, actor);
             }
-            bool topicPublish(const std::string &topic_name, const std::string &msg){
-                return _topic_manager->topicPublish(_topic_client->connection(), topic_name, msg);
+            bool topicPublish(const std::string &topic_name, const std::string &msg,
+                              const std::string &actor = "", bool no_local = false){
+                return _topic_manager->topicPublish(_topic_client->connection(), topic_name, msg, actor, no_local);
             }
 
             bool connected() const {

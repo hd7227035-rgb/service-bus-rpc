@@ -168,9 +168,25 @@ int main() {
         auto s_req = make_topic_req("t2", TopicOpType::TOPIC_SUBSCRIBE, "orders");
         tm.onTopicRequest(sub_conn, s_req);
         auto p_req = make_topic_req("t3", TopicOpType::TOPIC_PUBLISH, "orders", "hello");
+        p_req->setActor("Client-2");
         tm.onTopicRequest(sub_conn, p_req);
         assert(tm.liveSnapshot().size() == 1 && tm.liveSnapshot()[0].messages == 1);
+        assert(tm.recentMessages("orders", 10)[0].publisher == "Client-2");
+        assert(tm.recentEvents(10)[0].data.find("Client-2:") != std::string::npos);
         assert(tm.connectedSubscribers() == 1);
+        auto sub_conn2 = std::make_shared<FakeConnection>();
+        auto s_req2 = make_topic_req("t2b", TopicOpType::TOPIC_SUBSCRIBE, "orders");
+        tm.onTopicRequest(sub_conn2, s_req2);
+        auto before_self = sub_conn->sent.size();
+        auto before_peer = sub_conn2->sent.size();
+        auto p_req_nl = make_topic_req("t4", TopicOpType::TOPIC_PUBLISH, "orders", "no-self");
+        p_req_nl->setActor("Client-1");
+        p_req_nl->setNoLocal(true);
+        tm.onTopicRequest(sub_conn, p_req_nl);
+        // 仅收到 RSP_TOPIC 响应，未收到自身回环广播 (before_self + 1)，对端收到广播 (before_peer + 1)
+        assert(sub_conn->sent.size() == before_self + 1);
+        assert(sub_conn2->sent.size() == before_peer + 1);
+        tm.onConnshutdown(sub_conn2);
         tm.onConnshutdown(sub_conn);
         assert(tm.connectedSubscribers() == 0);
         assert(tm.liveSnapshot()[0].subscribers == 0);
